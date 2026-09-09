@@ -32,13 +32,14 @@ import {
   type OutboxEntry,
 } from "../lib/offlineStore.js";
 import { closeRealtimeSocket, getRealtimeSocket } from "../lib/realtime.js";
-import { cacheBootstrap, cacheSelection, cachedBootstrap, cachedOwnerId, clearCachedSession, initialSelection, isPermanentOutboxFailure, mergeMessage, outboxDelay, selectionKey, setCachedOwner, toPreview, userMessage, type StreamSelection } from "./appContextDomain.js";
+import { cacheBootstrap, cacheSelection, cachedBootstrap, cachedOwnerId, clearCachedSession, initialSelection, isPermanentOutboxFailure, mergeMessage, mergeMessages, outboxDelay, selectionKey, setCachedOwner, toPreview, userMessage, type StreamSelection } from "./appContextDomain.js";
+import { MessageActionsContext, TypingContext, type MessageActionsValue } from "./messageContexts.js";
 export type { StreamSelection } from "./appContextDomain.js";
 
 type AuthStatus = "checking" | "guest" | "ready";
 type View = "stream" | "friends";
 
-interface AppContextValue {
+export interface AppContextValue {
   status: AuthStatus;
   bootstrap: BootstrapPayload | null;
   me: UserSummary | null;
@@ -57,7 +58,6 @@ interface AppContextValue {
   online: boolean;
   socketConnected: boolean;
   toast: string | null;
-  typingUserIds: Id[];
   authError: string | null;
   login: (credentials: AuthCredentials) => Promise<void>;
   register: (credentials: AuthCredentials) => Promise<void>;
@@ -86,6 +86,9 @@ interface AppContextValue {
   announce: (message: string) => void;
   clearOfflineCache: () => Promise<void>;
 }
+
+const EMPTY_MESSAGES: Message[] = [];
+const EMPTY_TYPING: Id[] = [];
 
 const AppContext = createContext<AppContextValue | null>(null);
 
@@ -129,6 +132,7 @@ export function AppProvider({ children }: PropsWithChildren) {
   ), []);
 
   const invalidateSession = useCallback(() => {
+    setTypingByStream({});
     sessionGeneration.current += 1;
     ownerRef.current = null;
     settingsGeneration.current += 1;
@@ -295,6 +299,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     const onTyping = ({ streamId, userId, typing }: { streamId: Id; userId: Id; typing: boolean }) => {
       if (userId === bootstrap.me.id) return;
       setTypingByStream((current) => {
+        if ((current[streamId]?.includes(userId) ?? false) === typing) return current;
         const users = new Set(current[streamId] || []);
         if (typing) users.add(userId); else users.delete(userId);
         return { ...current, [streamId]: [...users] };
@@ -321,7 +326,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       const active = selectionRef.current;
       if (active) socket.emit("stream:join", { streamId: active.id }, () => undefined);
     };
-    const onDisconnect = () => setSocketConnected(false);
+    const onDisconnect = () => { setSocketConnected(false); setTypingByStream({}); };
 
     socket.on("connect", onConnect);
     socket.on("disconnect", onDisconnect);
@@ -410,7 +415,7 @@ export function AppProvider({ children }: PropsWithChildren) {
         // Server pages are reduced last so an acknowledged message replaces
         // its optimistic row by clientId instead of the stale row winning.
         const combined = cursor ? [...existing, ...page.items] : [...existing.filter((item) => item.pending || item.failed), ...page.items];
-        const unique = combined.reduce<Message[]>((list, item) => mergeMessage(list, item), []);
+        const unique = mergeMessages(combined);
         void cacheMessages(key, unique);
         return { ...current, [key]: unique };
       });
@@ -455,7 +460,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     void loadCachedMessages(key).then((cached) => {
       if (active && cached.length) setMessagesByStream((current) => ({
         ...current,
-        [key]: (current[key] || []).reduce((list, message) => mergeMessage(list, message), cached),
+        [key]: mergeMessages([...cached, ...(current[key] || [])]),
       }));
     }).finally(() => { if (active) void loadMessages(selection); });
     return () => { active = false; };
@@ -772,7 +777,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     setBootstrap((current) => current ? { ...current, friends: current.friends.filter((item) => item.user.id !== userId) } : current);
   }, []);
 
-  const messages = selection ? messagesByStream[selectionKey(selection)] || [] : [];
+  const messages = selection ? messagesByStream[selectionKey(selection)] || EMPTY_MESSAGES : EMPTY_MESSAGES;
   const hasOlderMessages = selection ? Boolean(cursors[selectionKey(selection)]) : false;
 
   const value = useMemo<AppContextValue>(() => ({
@@ -794,7 +799,6 @@ export function AppProvider({ children }: PropsWithChildren) {
     online,
     socketConnected,
     toast,
-    typingUserIds: selection ? typingByStream[selection.id] || [] : [],
     authError,
     login: (credentials) => authenticate("login", credentials),
     register: (credentials) => authenticate("register", credentials),
@@ -826,11 +830,20 @@ export function AppProvider({ children }: PropsWithChildren) {
     announce, authError, authenticate, bootstrap, deleteMessage, drawerOpen, editMessage, editing,
     hasOlderMessages, infoOpen, loadOlder, loadingMessages, logout, messages, online, pinsOpen,
     reactToMessage, refreshBootstrap, replyingTo, retryMessage, searchOpen, selectStream, selection, sendMessage,
-    settingsOpen, socketConnected, status, toast, togglePin, typingByStream, updateProfile, updateSettings, view,
+    settingsOpen, socketConnected, status, toast, togglePin, updateProfile, updateSettings, view,
     replaceFriend, removeFriendEntry, clearOfflineCache,
   ]);
 
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+  const meId = bootstrap?.me.id ?? null;
+  const messageActions = useMemo<MessageActionsValue>(() => ({
+    meId, retryMessage, setReplyingTo, setEditing, reactToMessage, togglePin, deleteMessage, announce,
+  }), [meId, retryMessage, reactToMessage, togglePin, deleteMessage, announce]);
+  const typingUserIds = selection ? typingByStream[selection.id] || EMPTY_TYPING : EMPTY_TYPING;
+  return <AppContext.Provider value={value}>
+    <MessageActionsContext.Provider value={messageActions}>
+      <TypingContext.Provider value={typingUserIds}>{children}</TypingContext.Provider>
+    </MessageActionsContext.Provider>
+  </AppContext.Provider>;
 }
 
 export function useApp() {

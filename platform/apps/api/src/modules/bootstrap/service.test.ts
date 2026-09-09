@@ -36,6 +36,19 @@ test("conversation bootstrap batches queries while preserving per-recipient hidd
     assert.equal(direct.lastMessage?.text, "visible old");
     assert.equal(direct.unreadCount, 1, "hidden and self-authored messages must not count as unread");
 
+    await db.query("INSERT INTO message_mentions(message_id,user_id) VALUES ($1,$3),($2,$3)", [visibleMessageId, hiddenMessageId, viewerId]);
+    await db.query("INSERT INTO read_states(user_id,stream_kind,stream_id,last_read_sequence,marked_unread_at_sequence) VALUES ($1,'conversation',$2,1,1)", [viewerId, directId]);
+    const marked = (await conversationSummaries(viewerId, viewerClient)).find((item) => item.id === directId)!;
+    assert.equal(marked.unreadCount, 1, "manual unread survives a fully read visible history");
+    assert.equal(marked.mentionCount, 0, "hidden and already read mentions are excluded");
+    await db.query("UPDATE read_states SET last_read_sequence=0,marked_unread_at_sequence=NULL WHERE user_id=$1", [viewerId]);
+    const mentioned = (await conversationSummaries(viewerId, viewerClient)).find((item) => item.id === directId)!;
+    assert.equal(mentioned.mentionCount, 1);
+    await db.query("INSERT INTO hidden_messages(user_id,message_id) VALUES ($1,$2)", [viewerId, visibleMessageId]);
+    const empty = (await conversationSummaries(viewerId, viewerClient)).find((item) => item.id === directId)!;
+    assert.equal(empty.lastMessage, null);
+    assert.equal(empty.unreadCount, 0);
+
     let friendQueries = 0;
     const friend = await conversationSummaries(friendId, countingClient(db, () => { friendQueries += 1; }));
     assert.equal(friendQueries, 3);

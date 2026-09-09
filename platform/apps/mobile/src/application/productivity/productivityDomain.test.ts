@@ -45,6 +45,26 @@ test("offline settings patch is durable and remains pending", async () => {
   assert.deepEqual(settingsWrites, [{ language: "en" }]);
 });
 
+test("concurrent productivity refreshes share one request and completion suppresses immediate repeats", async () => {
+  let calls = 0;
+  let resolve!: () => void;
+  const pending = new Promise<void>((done) => { resolve = done; });
+  const fixture = createFixture({ productivity: async () => {
+    calls++;
+    await pending;
+    return { drafts: [], folders: [], scheduled: [] };
+  } });
+  const first = fixture.domain.actions.refreshProductivity();
+  const second = fixture.domain.actions.refreshProductivity();
+  assert.equal(first, second);
+  assert.equal(calls, 1);
+  resolve();
+  await first;
+  await fixture.domain.actions.refreshProductivity();
+  assert.equal(calls, 1);
+  fixture.domain.reset();
+});
+
 function createFixture(transportOverrides: Partial<ProductivityTransport> = {}, storageOverrides: Partial<ProductivityStorage> = {}) {
   let state = baseState();
   const transport = {

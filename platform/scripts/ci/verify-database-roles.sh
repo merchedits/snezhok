@@ -24,6 +24,11 @@ chmod 0777 data-v3/storage data-v3/storage/objects data-v3/storage/tmp
 owner_query() {
   "${compose[@]}" exec -T postgres psql -v ON_ERROR_STOP=1 -At -U snezhok -d snezhok -c "$1"
 }
+# The embedded PostgreSQL test harness lacks pg_trgm. Validate the executed
+# production migration here as well as the opt-in TEST_POSTGRES_URL test.
+[[ "$(owner_query "SELECT count(*) FROM pg_extension WHERE extname='pg_trgm';")" == "1" ]]
+[[ "$(owner_query "SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_am a ON a.oid=c.relam JOIN pg_opclass o ON o.oid=i.indclass[0] WHERE c.relname IN ('messages_text_trgm_idx','attachments_filename_trgm_idx','users_username_trgm_idx','users_display_name_trgm_idx') AND i.indisvalid AND a.amname='gin' AND o.opcname='gin_trgm_ops';")" == "4" ]]
+
 [[ "$(owner_query "SELECT rolsuper::text||'|'||rolcreatedb::text||'|'||rolcreaterole::text FROM pg_roles WHERE rolname='snezhok_api';")" == "false|false|false" ]]
 [[ "$(owner_query "SELECT rolsuper::text||'|'||rolcreatedb::text||'|'||rolcreaterole::text FROM pg_roles WHERE rolname='snezhok_worker';")" == "false|false|false" ]]
 

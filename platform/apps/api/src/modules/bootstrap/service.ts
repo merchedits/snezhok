@@ -96,26 +96,28 @@ async function loadConversationSummaries(userId: string, client: Pick<DbClient, 
     [ids, userId],
   );
   const previewRows = await client.query<ConversationPreviewRow>(
-    `WITH visible_messages AS MATERIALIZED (
-       SELECT m.* FROM messages m
-       WHERE m.stream_kind='conversation' AND m.stream_id=ANY($1::uuid[]) AND m.deleted_at IS NULL
+    `SELECT selected.stream_id,latest.id,latest.sender_id,u.display_name sender_name,latest.text,latest.kind,
+       (extract(epoch from latest.created_at)*1000)::bigint::float8 created_at_ms,
+       greatest(unread.unread_count,CASE WHEN rs.marked_unread_at_sequence IS NULL THEN 0 ELSE 1 END)::int unread_count,
+       unread.mention_count::int mention_count
+     FROM unnest($1::uuid[]) AS selected(stream_id)
+     LEFT JOIN read_states rs ON rs.user_id=$2 AND rs.stream_kind='conversation' AND rs.stream_id=selected.stream_id
+     CROSS JOIN LATERAL (
+       SELECT m.id,m.sender_id,m.text,m.kind,m.created_at FROM messages m
+       WHERE m.stream_kind='conversation' AND m.stream_id=selected.stream_id AND m.deleted_at IS NULL
          AND NOT EXISTS (SELECT 1 FROM hidden_messages hm WHERE hm.user_id=$2 AND hm.message_id=m.id)
-     ), unread AS (
-       SELECT m.stream_id,
-         greatest(count(*) FILTER (WHERE m.sender_id<>$2 AND m.sequence>coalesce(rs.last_read_sequence,0)),
-                  CASE WHEN max(rs.marked_unread_at_sequence) IS NULL THEN 0 ELSE 1 END)::int unread_count,
-         count(*) FILTER (WHERE mm.user_id=$2 AND m.sequence>coalesce(rs.last_read_sequence,0))::int mention_count
-       FROM visible_messages m
-       LEFT JOIN read_states rs ON rs.user_id=$2 AND rs.stream_kind='conversation' AND rs.stream_id=m.stream_id
+       ORDER BY m.sequence DESC LIMIT 1
+     ) latest
+     JOIN users u ON u.id=latest.sender_id
+     CROSS JOIN LATERAL (
+       SELECT count(*) FILTER (WHERE m.sender_id<>$2)::int unread_count,
+         count(mm.message_id)::int mention_count
+       FROM messages m
        LEFT JOIN message_mentions mm ON mm.message_id=m.id AND mm.user_id=$2
-       GROUP BY m.stream_id
-     )
-     SELECT DISTINCT ON (m.stream_id) m.stream_id,m.id,m.sender_id,u.display_name sender_name,m.text,m.kind,
-       (extract(epoch from m.created_at)*1000)::bigint::float8 created_at_ms,
-       coalesce(unread.unread_count,0)::int unread_count,coalesce(unread.mention_count,0)::int mention_count
-     FROM visible_messages m JOIN users u ON u.id=m.sender_id
-     LEFT JOIN unread ON unread.stream_id=m.stream_id
-     ORDER BY m.stream_id,m.sequence DESC`,
+       WHERE m.stream_kind='conversation' AND m.stream_id=selected.stream_id AND m.deleted_at IS NULL
+         AND m.sequence>coalesce(rs.last_read_sequence,0)
+         AND NOT EXISTS (SELECT 1 FROM hidden_messages hm WHERE hm.user_id=$2 AND hm.message_id=m.id)
+     ) unread`,
     [ids, userId],
   );
 

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -24,12 +24,14 @@ import {
   Volume2,
 } from "lucide-react";
 import type { Attachment, Message, MessagePreview, ReactionSummary, UserSummary } from "@snezhok/contracts";
+import { useMessageActions } from "../state/messageContexts.js";
 import { useApp } from "../state/AppContext.js";
 import { useCall } from "../state/CallContext.js";
 import { formatBytes } from "../lib/media.js";
 import { api } from "../lib/api.js";
 import { Avatar, ConfirmDialog, EmptyState, IconButton, Spinner, formatDay, formatTime } from "./ui.js";
 import { Dialog } from "./ui.js";
+import { TypingLine } from "./TypingLine.js";
 import { Composer } from "./Composer.js";
 import { SearchDialog } from "./SearchDialog.js";
 import { PinsDrawer } from "./PinsDrawer.js";
@@ -66,7 +68,7 @@ export function ChatView() {
       </header>
       <div className="chat-content-row">
         <div className="message-column">
-          <MessageList serverMode={selection.kind === "channel"} />
+          <MessageList serverMode={selection.kind === "channel"} messages={app.messages} streamId={selection.id} loadingMessages={app.loadingMessages} hasOlderMessages={app.hasOlderMessages} loadOlder={app.loadOlder} />
           <TypingLine />
           <Composer />
         </div>
@@ -78,31 +80,22 @@ export function ChatView() {
   );
 }
 
-function TypingLine() {
-  const app = useApp();
-  if (!app.typingUserIds.length) return <div className="typing-line" aria-live="polite" />;
-  const known = [
-    ...(app.bootstrap?.friends.map((entry) => entry.user) || []),
-    ...(app.bootstrap?.conversations.flatMap((conversation) => conversation.participants) || []),
-  ];
-  const names = app.typingUserIds.map((id) => known.find((user) => user.id === id)?.displayName).filter(Boolean);
-  return <div className="typing-line" aria-live="polite"><span><i /><i /><i /></span>{names.length === 1 ? `${names[0]} is typing` : names.length > 1 ? `${names.slice(0, 2).join(" and ")} are typing` : "Someone is typing"}</div>;
-}
-
-function MessageList({ serverMode }: { serverMode: boolean }) {
-  const app = useApp();
+const MessageList = memo(function MessageList({ serverMode, messages, streamId, loadingMessages, hasOlderMessages, loadOlder }: {
+  serverMode: boolean; messages: Message[]; streamId: string;
+  loadingMessages: boolean; hasOlderMessages: boolean; loadOlder: () => Promise<void>;
+}) {
   const listRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const previous = useRef<{ streamId: string; first: string | null; last: string | null; height: number; distanceFromBottom: number } | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectMessage = useCallback((id: string) => setSelectedId((current) => current === id ? null : id), []);
 
   useLayoutEffect(() => {
     const element = listRef.current;
-    if (!element || app.messages.length === 0) return;
-    const first = app.messages[0]?.id ?? null;
-    const last = app.messages.at(-1)?.id ?? null;
+    if (!element || messages.length === 0) return;
+    const first = messages[0]?.id ?? null;
+    const last = messages.at(-1)?.id ?? null;
     const prior = previous.current;
-    const streamId = app.selection?.id ?? "";
     if (!prior || prior.streamId !== streamId) {
       element.scrollTop = element.scrollHeight;
     } else if (last === prior.last && first !== prior.first) {
@@ -117,36 +110,36 @@ function MessageList({ serverMode }: { serverMode: boolean }) {
       height: element.scrollHeight,
       distanceFromBottom: element.scrollHeight - element.scrollTop - element.clientHeight,
     };
-  }, [app.messages]);
+  }, [messages, streamId]);
 
-  if (app.loadingMessages && app.messages.length === 0) return <div className="message-loading"><Spinner label="Loading messages" /></div>;
-  if (app.messages.length === 0) return <div className="message-list"><EmptyState icon={<MessageCircleReply />} text="No messages yet." /><div ref={bottomRef} /></div>;
+  if (loadingMessages && messages.length === 0) return <div className="message-loading"><Spinner label="Loading messages" /></div>;
+  if (messages.length === 0) return <div className="message-list"><EmptyState icon={<MessageCircleReply />} text="No messages yet." /><div ref={bottomRef} /></div>;
 
   return (
     <div ref={listRef} className={`message-list ${serverMode ? "server-message-list" : "bubble-message-list"}`} role="log" aria-live="polite" aria-relevant="additions" onScroll={(event) => {
       const element = event.currentTarget;
       if (previous.current) previous.current.distanceFromBottom = element.scrollHeight - element.scrollTop - element.clientHeight;
     }}>
-      {app.hasOlderMessages && <button className="load-older" onClick={() => void app.loadOlder()} disabled={app.loadingMessages}>{app.loadingMessages ? "Loading..." : "Load older messages"}</button>}
-      {app.messages.map((message, index) => {
-        const previous = app.messages[index - 1];
+      {hasOlderMessages && <button className="load-older" onClick={() => void loadOlder()} disabled={loadingMessages}>{loadingMessages ? "Loading..." : "Load older messages"}</button>}
+      {messages.map((message, index) => {
+        const previous = messages[index - 1];
         const newDay = !previous || new Date(previous.createdAt).toDateString() !== new Date(message.createdAt).toDateString();
         const grouped = serverMode && Boolean(previous && previous.sender.id === message.sender.id && message.createdAt - previous.createdAt < 300_000 && !newDay);
         return (
           <Fragment key={message.id}>
             {newDay && <div className="date-separator"><span>{formatDay(message.createdAt)}</span></div>}
-            <MessageRow message={message} serverMode={serverMode} grouped={grouped} selected={selectedId === message.id} onSelected={() => setSelectedId(selectedId === message.id ? null : message.id)} />
+            <MessageRow message={message} serverMode={serverMode} grouped={grouped} selected={selectedId === message.id} onSelected={selectMessage} />
           </Fragment>
         );
       })}
       <div ref={bottomRef} />
     </div>
   );
-}
+});
 
-function MessageRow({ message, serverMode, grouped, selected, onSelected }: { message: Message; serverMode: boolean; grouped: boolean; selected: boolean; onSelected: () => void }) {
-  const app = useApp();
-  const mine = message.sender.id === app.me?.id;
+const MessageRow = memo(function MessageRow({ message, serverMode, grouped, selected, onSelected }: { message: Message; serverMode: boolean; grouped: boolean; selected: boolean; onSelected: (id: string) => void }) {
+  const app = useMessageActions();
+  const mine = message.sender.id === app.meId;
   const deleted = Boolean(message.deletedAt);
 
   if (message.kind === "system") return <div className="system-message">{message.text}</div>;
@@ -164,7 +157,7 @@ function MessageRow({ message, serverMode, grouped, selected, onSelected }: { me
   );
 
   return (
-    <article className={`${serverMode ? "channel-message" : "bubble-row"} ${mine ? "is-mine" : ""} ${grouped ? "is-grouped" : ""} ${selected ? "is-selected" : ""}`} onContextMenu={(event) => { event.preventDefault(); onSelected(); }}>
+    <article className={`${serverMode ? "channel-message" : "bubble-row"} ${mine ? "is-mine" : ""} ${grouped ? "is-grouped" : ""} ${selected ? "is-selected" : ""}`} onContextMenu={(event) => { event.preventDefault(); onSelected(message.id); }}>
       {serverMode ? <>
         {!grouped ? <Avatar user={message.sender} size={40} /> : <time className="grouped-time">{formatTime(message.createdAt)}</time>}
         <div className="channel-message-body">{!grouped && <div className="author-line"><strong>{message.sender.displayName}</strong><time>{formatTime(message.createdAt)}</time></div>}{content}</div>
@@ -172,13 +165,13 @@ function MessageRow({ message, serverMode, grouped, selected, onSelected }: { me
         {!mine && <Avatar user={message.sender} size={32} />}
         <div className="bubble-wrap">{!mine && <strong className="bubble-author">{message.sender.displayName}</strong>}<div className="message-bubble">{content}</div></div>
       </>}
-      {!deleted && <MessageActions message={message} mine={mine} visible={selected} onClose={onSelected} />}
+      {!deleted && <MessageActions message={message} mine={mine} visible={selected} onClose={() => onSelected(message.id)} />}
     </article>
   );
-}
+});
 
 function MessageActions({ message, mine, visible, onClose }: { message: Message; mine: boolean; visible: boolean; onClose: () => void }) {
-  const app = useApp();
+  const app = useMessageActions();
   const [more, setMore] = useState(false);
   const [forwardOpen, setForwardOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -217,7 +210,7 @@ function ForwardDialog({ message, onClose }: { message: Message; onClose: () => 
 }
 
 function Reaction({ message, reaction }: { message: Message; reaction: ReactionSummary }) {
-  const app = useApp();
+  const app = useMessageActions();
   return <button className={`reaction ${reaction.reacted ? "is-reacted" : ""}`} aria-pressed={reaction.reacted} onClick={() => void app.reactToMessage(message, reaction.emoji)}><span>{reaction.emoji}</span>{reaction.count}</button>;
 }
 

@@ -12,7 +12,7 @@
     "packages/game-engine"
   ],
   "scripts": {
-    "build": "npm run build --workspaces --if-present",
+    "build": "npm run build --workspace=@snezhok/api && npm run build --workspace=@snezhok/media-worker && npm run build --workspace=@snezhok/web",
     "dev": "concurrently --kill-others-on-fail --names api,web --prefix-colors cyan,blue \"npm run dev --workspace=@snezhok/api\" \"npm run dev --workspace=@snezhok/web\"",
     "lint": "npm run typecheck && node --test scripts/**/*.test.mjs",
     "architecture:check": "node scripts/ci/verify-architecture.mjs",

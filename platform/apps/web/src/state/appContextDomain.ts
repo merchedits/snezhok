@@ -50,11 +50,41 @@ export function initialSelection(payload: BootstrapPayload): StreamSelection | n
   return channel ? { kind: "channel", id: channel.id } : null;
 }
 
+/** Reconcile a page/cache batch once, then order it by the durable stream sequence. */
+export function mergeMessages(messages: readonly Message[]): Message[] {
+  const rows: Array<Message | null> = [];
+  const byId = new Map<string, number>();
+  const byClientId = new Map<string, number>();
+  const clientKey = (message: Message) => message.clientId || ((message.pending || message.failed) ? message.id : null);
+  for (const incoming of messages) {
+    const key = clientKey(incoming);
+    const matches = new Set<number>();
+    const sameId = byId.get(incoming.id);
+    const sameClient = key ? byClientId.get(key) : undefined;
+    if (sameId !== undefined) matches.add(sameId);
+    if (sameClient !== undefined) matches.add(sameClient);
+    // A replayed pending send must never replace its server acknowledgement.
+    let winner = incoming;
+    for (const index of matches) {
+      const previous = rows[index]!;
+      if ((winner.pending || winner.failed) && !previous.pending && !previous.failed) winner = previous;
+      byId.delete(previous.id);
+      const previousKey = clientKey(previous);
+      if (previousKey) byClientId.delete(previousKey);
+      rows[index] = null;
+    }
+    const index = matches.size ? Math.min(...matches) : rows.length;
+    rows[index] = winner;
+    byId.set(winner.id, index);
+    const winnerKey = clientKey(winner);
+    if (winnerKey) byClientId.set(winnerKey, index);
+  }
+  return rows.filter((message): message is Message => message !== null)
+    .sort((a, b) => a.sequence - b.sequence);
+}
+
 export function mergeMessage(list: Message[], incoming: Message): Message[] {
-  const optimisticIndex = list.findIndex((message) => message.id === incoming.id || Boolean(incoming.clientId && (message.clientId === incoming.clientId || ((message.pending || message.failed) && message.id === incoming.clientId))));
-  if (optimisticIndex >= 0) { const next = [...list]; next[optimisticIndex] = incoming; return next.sort((a, b) => a.sequence - b.sequence); }
-  if (list.some((message) => message.id === incoming.id)) return list;
-  return [...list, incoming].sort((a, b) => a.sequence - b.sequence);
+  return mergeMessages([...list, incoming]);
 }
 
 export function toPreview(message: Message): MessagePreview {

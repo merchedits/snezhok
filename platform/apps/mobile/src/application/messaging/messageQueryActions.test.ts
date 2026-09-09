@@ -84,7 +84,25 @@ test("offline read acknowledgement is queued durably and clears unread optimisti
   assert.equal(fixture.persisted.some((request) => request.outbox), true);
 });
 
+test("concurrent cached chat warmups share one SQLite read", async () => {
+  let reads = 0;
+  let resolve!: () => void;
+  const pending = new Promise<void>((done) => { resolve = done; });
+  const fixture = createFixture({ readPages: async () => {
+    reads++;
+    await pending;
+    return { chat: [message({ id: "cached" })] };
+  } });
+  const first = fixture.domain.actions.preloadCachedMessages(["chat"]);
+  const second = fixture.domain.actions.preloadCachedMessages(["chat"]);
+  resolve();
+  await Promise.all([first, second]);
+  assert.equal(reads, 1);
+  assert.equal(fixture.state.messages.chat?.[0]?.id, "cached");
+});
+
 interface Overrides {
+  readPages?: ReturnType<typeof cacheFixture>["readPages"];
   readPage?: (...args: Parameters<ReturnType<typeof cacheFixture>["readPage"]>) => ReturnType<ReturnType<typeof cacheFixture>["readPage"]>;
   messages?: (...args: Parameters<ReturnType<typeof transportFixture>["messages"]>) => ReturnType<ReturnType<typeof transportFixture>["messages"]>;
   guardIsCurrent?: () => boolean;
@@ -99,6 +117,7 @@ function createFixture(overrides: Overrides = {}) {
   };
   const cache = cacheFixture();
   if (overrides.readPage) cache.readPage = overrides.readPage;
+  if (overrides.readPages) cache.readPages = overrides.readPages;
   const transport = transportFixture();
   if (overrides.messages) transport.messages = overrides.messages;
   let id = 0;
