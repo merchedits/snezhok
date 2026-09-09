@@ -51,3 +51,36 @@ depend on that bridge.
 `SnezhokCore` now implements the first transport and session foundation without
 adding another HTTP/JSON dependency. `SnezhokPreviewApp` gives it an isolated
 debug-only application identity while the retained UI is migrated.
+
+## Session execution and recovery
+
+`SessionManager` owns one background executor. Its store factory creates Android
+preferences on that worker, and initialization, authentication, refresh, bootstrap,
+and logout all return `Future` outcomes. UI code reads `current()`, `state()`, and
+`failure()` without waiting; it must observe Futures from a background task and
+post the result to its lifecycle-aware presentation owner. Never call `Future.get`
+on the UI thread. `LOADING`, signed-out `READY`, and `FAILED` are distinct states.
+
+The worker serializes refresh rotation. Account changes invalidate the generation
+immediately; an older response cannot update credentials or return another
+account's bootstrap. Switching accounts clears the previous durable session
+before authentication. Every replacement waits for an acknowledged disk commit.
+A failed rotated-token write enters `FAILED` with no accepted session; sign in
+again to recover. Failed logout stays failed until a subsequent clear succeeds.
+A storage migration failure preserves the readable source record and surfaces the
+error. `close()` invalidates results and cancels queued work.
+
+This keeps the existing HTTP client, Keystore encryption, and SharedPreferences
+storage. A new authentication framework or database would not remove the need
+for these ordering and durability guarantees.
+
+Run the bounded JVM checks with Java 17+ and an Android 23+ platform jar:
+
+```sh
+ANDROID_JAR=/path/to/android.jar JSON_JAR=/path/to/org-json.jar bash scripts/test-session-core.sh
+```
+
+The checks cover worker loading, refresh serialization, stale logout responses,
+write/clear failures and recovery, plus Android's clear commit result. They do
+not establish Keystore behavior, cold-start timing, or a working native UI on a
+phone. The native branch remains an undistributed foundation.

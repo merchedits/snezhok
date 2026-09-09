@@ -37,27 +37,29 @@ public final class AndroidSessionStore implements SessionStore {
                 .getSharedPreferences(STORE, Context.MODE_PRIVATE);
     }
 
+    AndroidSessionStore(SharedPreferences preferences) { this.preferences = preferences; }
+
     @Override
     public synchronized AuthSession read() {
         String encoded = preferences.getString(VALUE, null);
         if (encoded == null) {
             return null;
         }
+        final AuthSession session;
+        String mode = preferences.getString(MODE, MODE_PRIVATE);
         try {
-            String mode = preferences.getString(MODE, MODE_PRIVATE);
+            // Decode separately: migration write failure must not erase a readable session.
             byte[] bytes = MODE_ENCRYPTED.equals(mode)
                     ? decrypt(Base64.decode(encoded, Base64.NO_WRAP))
                     : Base64.decode(encoded, Base64.NO_WRAP);
-            AuthSession session = AuthSession.fromStoredJson(
+            session = AuthSession.fromStoredJson(
                     new JSONObject(new String(bytes, StandardCharsets.UTF_8)));
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !MODE_ENCRYPTED.equals(mode)) {
-                write(session);
-            }
-            return session;
         } catch (Exception invalidOrUnrecoverable) {
             clear();
             return null;
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !MODE_ENCRYPTED.equals(mode)) write(session);
+        return session;
     }
 
     @Override
@@ -66,18 +68,21 @@ public final class AndroidSessionStore implements SessionStore {
             byte[] clear = session.toJson().toString().getBytes(StandardCharsets.UTF_8);
             boolean encrypt = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M;
             byte[] stored = encrypt ? encrypt(clear) : clear;
-            preferences.edit()
+            boolean committed = preferences.edit()
                     .putString(VALUE, Base64.encodeToString(stored, Base64.NO_WRAP))
                     .putString(MODE, encrypt ? MODE_ENCRYPTED : MODE_PRIVATE)
                     .commit();
+            if (!committed) throw new SessionPersistenceException("Session write was not saved");
         } catch (Exception failure) {
-            throw new IllegalStateException("Unable to persist the Snezhok session", failure);
+            throw new SessionPersistenceException("Unable to persist the Snezhok session", failure);
         }
     }
 
     @Override
     public synchronized void clear() {
-        preferences.edit().clear().commit();
+        if (!preferences.edit().clear().commit()) {
+            throw new SessionPersistenceException("Session removal was not saved");
+        }
     }
 
     private static byte[] encrypt(byte[] clear) throws Exception {

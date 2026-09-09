@@ -19,9 +19,10 @@ public final class SnezhokRuntime {
         }
         synchronized (SnezhokRuntime.class) {
             if (sessionManager == null) {
+                Context application = context.getApplicationContext();
                 sessionManager = new SessionManager(
                         new SnezhokApiClient(),
-                        new AndroidSessionStore(context));
+                        () -> new AndroidSessionStore(application));
             }
         }
     }
