@@ -49,14 +49,30 @@ export function AuthScreen({ theme = "system", onTheme, onLanguage }: {
     event.preventDefault();
     setLocalError(null);
     setNotice(null);
+    const trimmedEmail = email.trim();
+    const trimmedUsername = username.trim();
     if (mode === "register") {
-      if (password.length < 8) { setLocalError(t("Password must be at least 8 characters.")); return; }
-      if (password !== confirmPassword) { setLocalError(t("Passwords do not match.")); return; }
+      if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+        setLocalError(t("Enter a valid email address."));
+        return;
+      }
+    }
+    if (trimmedUsername.length < 3) {
+      setLocalError(t("Username must be at least 3 characters."));
+      return;
+    }
+    if (password.length < 8) {
+      setLocalError(t("Password must be at least 8 characters."));
+      return;
+    }
+    if (mode === "register" && password !== confirmPassword) {
+      setLocalError(t("Passwords do not match."));
+      return;
     }
     setSubmitting(true);
     try {
-      if (mode === "login") await login({ username: username.trim(), password });
-      else await register({ username: username.trim(), password, email: email.trim() });
+      if (mode === "login") await login({ username: trimmedUsername, password });
+      else await register({ username: trimmedUsername, password, email: trimmedEmail });
     } catch {
       // Error is exposed by the shared auth state.
     } finally {
@@ -97,7 +113,7 @@ export function AuthScreen({ theme = "system", onTheme, onLanguage }: {
             onCancel={() => switchMode("login")}
           />
         ) : (
-          <form className="auth-form" onSubmit={submit}>
+          <form className="auth-form" onSubmit={submit} noValidate>
             {notice && <p className="form-success" role="status"><Check size={16} aria-hidden="true" />{notice}</p>}
             {mode === "register" && (
               <label>{t("Email")}<span className="field-with-icon"><Mail aria-hidden="true" /><input type="email" autoComplete="email" value={email} onChange={(event) => { setEmail(event.target.value); setLocalError(null); clearAuthError(); }} required maxLength={254} /></span>

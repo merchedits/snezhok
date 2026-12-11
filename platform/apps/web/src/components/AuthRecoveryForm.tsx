@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Eye, EyeOff, KeyRound, Lock, UserRound } from "lucide-react";
+import { Check, Eye, EyeOff, KeyRound, Lock, UserRound } from "lucide-react";
 import { api, RequestError } from "../lib/api.js";
 import { useT } from "../lib/i18n.js";
 import { Spinner } from "./ui.js";
@@ -23,6 +23,8 @@ export function AuthRecoveryForm({
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [resentNotice, setResentNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const mismatch = confirmPassword.length > 0 && newPassword !== confirmPassword;
@@ -36,6 +38,7 @@ export function AuthRecoveryForm({
     }
     setSubmitting(true);
     setError(null);
+    setResentNotice(null);
     try {
       const res = await api.requestPasswordReset(identifier.trim());
       setDelivery(res.delivery);
@@ -49,8 +52,30 @@ export function AuthRecoveryForm({
     }
   };
 
+  const resendCode = async () => {
+    if (resending || submitting) return;
+    setResending(true);
+    setError(null);
+    setResentNotice(null);
+    try {
+      const res = await api.requestPasswordReset(identifier.trim());
+      setDelivery(res.delivery);
+      setHint(res.hint ?? null);
+      setResentNotice(t("A new reset code was sent."));
+    } catch (err) {
+      if (err instanceof RequestError && err.status === 429) setError(t("Too many attempts. Try again in a moment."));
+      else setError(t("Could not resend the code. Try again in a moment."));
+    } finally {
+      setResending(false);
+    }
+  };
+
   const submitConfirm = async (event: FormEvent) => {
     event.preventDefault();
+    if (code.trim().length < 6) {
+      setError(t("Enter your reset or recovery code."));
+      return;
+    }
     if (newPassword.length < 8) {
       setError(t("Password must be at least 8 characters."));
       return;
@@ -75,7 +100,7 @@ export function AuthRecoveryForm({
 
   if (step === "request") {
     return (
-      <form className="auth-form" onSubmit={submitRequest}>
+      <form className="auth-form" onSubmit={submitRequest} noValidate>
         <p className="auth-helper">
           {t("Enter your username or email to reset your password using an email code or backup recovery code.")}
         </p>
@@ -88,8 +113,6 @@ export function AuthRecoveryForm({
               autoComplete="username"
               value={identifier}
               onChange={(event) => { setIdentifier(event.target.value); setError(null); }}
-              required
-              minLength={3}
               maxLength={254}
             />
           </span>
@@ -104,12 +127,15 @@ export function AuthRecoveryForm({
   }
 
   return (
-    <form className="auth-form" onSubmit={submitConfirm}>
+    <form className="auth-form" onSubmit={submitConfirm} noValidate>
       <p className="auth-helper">
         {delivery === "email" && hint
-          ? t("We sent a 6-digit code to {email}. You can also use a backup recovery code.", { email: hint })
-          : t("Enter one of your backup recovery codes or a 6-digit reset code.")}
+          ? t("We sent a 6-digit code to {email}. Check your inbox (and spam folder) or use a backup recovery code.", { email: hint })
+          : delivery === "email"
+            ? t("If that account has an email on file, we sent a 6-digit reset code. You can also enter a backup recovery code.")
+            : t("Email sending isn't set up on this server yet. Enter one of your saved backup recovery codes or a 6-digit code from an administrator.")}
       </p>
+      {resentNotice && <p className="form-success" role="status"><Check size={16} aria-hidden="true" />{resentNotice}</p>}
       <label>
         {t("Reset or recovery code")}
         <span className="field-with-icon">
@@ -120,8 +146,6 @@ export function AuthRecoveryForm({
             placeholder="123456 / ABCD-EFGH-JKLM"
             value={code}
             onChange={(event) => { setCode(event.target.value); setError(null); }}
-            required
-            minLength={6}
             maxLength={32}
           />
         </span>
@@ -136,8 +160,6 @@ export function AuthRecoveryForm({
             autoComplete="new-password"
             value={newPassword}
             onChange={(event) => { setNewPassword(event.target.value); setError(null); }}
-            required
-            minLength={8}
             maxLength={256}
           />
           <button type="button" className="password-toggle" aria-label={t(showPassword ? "Hide password" : "Show password")} onClick={() => setShowPassword((v) => !v)}>
@@ -158,8 +180,6 @@ export function AuthRecoveryForm({
             autoComplete="new-password"
             value={confirmPassword}
             onChange={(event) => { setConfirmPassword(event.target.value); setError(null); }}
-            required
-            minLength={8}
             maxLength={256}
           />
         </div>
@@ -169,7 +189,12 @@ export function AuthRecoveryForm({
       <button className="button button-primary auth-submit" disabled={submitting || mismatch}>
         {submitting ? <Spinner label={t("Updating password…")} /> : t("Reset password")}
       </button>
-      <button type="button" className="text-button" onClick={() => { setStep("request"); setError(null); }}>{t("Back")}</button>
+      {delivery === "email" && (
+        <button type="button" className="text-button" disabled={resending} onClick={() => void resendCode()}>
+          {resending ? t("Sending…") : t("Resend code")}
+        </button>
+      )}
+      <button type="button" className="text-button" onClick={() => { setStep("request"); setError(null); setResentNotice(null); }}>{t("Back")}</button>
     </form>
   );
 }

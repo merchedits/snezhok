@@ -115,6 +115,11 @@ describe("AuthScreen confirmation, recovery, server-link removal & DesktopTitleb
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 
     await waitFor(() => expect(screen.getByLabelText("Reset or recovery code")).toBeInTheDocument());
+    expect(screen.getByText(/Email sending isn't set up on this server yet/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset password" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Enter your reset or recovery code.");
+
     fireEvent.change(screen.getByLabelText("Reset or recovery code"), { target: { value: "ABCD-EFGH-JKLM" } });
     fireEvent.change(screen.getByLabelText("New password"), { target: { value: "NewSecurePass99" } });
     fireEvent.change(screen.getByLabelText("Confirm new password"), { target: { value: "NewSecurePass99" } });
@@ -126,6 +131,21 @@ describe("AuthScreen confirmation, recovery, server-link removal & DesktopTitleb
       newPassword: "NewSecurePass99",
     }));
     await waitFor(() => expect(screen.getByText("Password updated. Sign in with your new password.")).toBeInTheDocument());
+  });
+
+  it("shows email delivery notice and allows resending code when SMTP is enabled", async () => {
+    mocks.me.mockRejectedValue(new Error("guest"));
+    mocks.requestPasswordReset.mockResolvedValue({ delivery: "email", expiresInMinutes: 15, hint: "al***@merchedits.xyz" });
+
+    render(<AppProvider><LanguageContext.Provider value="en"><AuthScreen /></LanguageContext.Provider></AppProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Forgot password?" }));
+    fireEvent.change(screen.getByLabelText("Username or email"), { target: { value: "alice" } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    await waitFor(() => expect(screen.getByText(/We sent a 6-digit code to al\*\*\*@merchedits\.xyz/i)).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Resend code" }));
+    await waitFor(() => expect(screen.getByText("A new reset code was sent.")).toBeInTheDocument());
+    expect(mocks.requestPasswordReset).toHaveBeenCalledTimes(2);
   });
 
   it("renders custom frameless DesktopTitlebar only on Tauri desktop and invokes window commands", async () => {
