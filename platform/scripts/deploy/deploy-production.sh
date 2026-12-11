@@ -146,6 +146,9 @@ if [[ -d /etc/snezhok/web-dist-root ]]; then
   fi
 fi
 
+chmod 0755 "$PLATFORM_ROOT/infra"
+chmod 0644 "$PLATFORM_ROOT/infra/livekit-turn-tls.yaml"
+
 echo "applying migrations, provisioning least-privilege roles, and waiting for health"
 docker compose "${compose_args[@]}" up -d --wait --wait-timeout 180
 "$SCRIPT_DIR/verify-production-release.sh" "$REVISION"

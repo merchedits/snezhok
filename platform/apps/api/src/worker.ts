@@ -31,6 +31,7 @@ const stops = [
 
 // Low-latency PostgreSQL LISTEN wakeups for push delivery and call control,
 // cutting incoming-call push & room-teardown delay from ~1000ms down to <20ms.
+let stopping = false;
 let jobListener: Awaited<ReturnType<typeof createDedicatedListenerClient>> | null = null;
 let jobListenerTimer: NodeJS.Timeout | null = null;
 const connectJobListener = async () => {
@@ -87,7 +88,6 @@ const refreshHeartbeat = async () => {
 const heartbeatTimer = setInterval(() => void refreshHeartbeat(), 5_000);
 log.info({ workerId: config.JOB_WORKER_ID, revision: config.SOURCE_REVISION }, "domain job worker started");
 
-let stopping = false;
 async function stop(signal: string) {
   if (stopping) return;
   stopping = true;

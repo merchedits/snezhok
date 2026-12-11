@@ -52,7 +52,7 @@ if [[ -f "$failed_file" ]] && ! $FORCE; then
 fi
 
 echo "new Snezhok revision detected on origin/$BRANCH: $live_revision -> $target_revision"
-runuser -u "$DEPLOY_USER" -- git -C "$CHECKOUT_ROOT" checkout --quiet --detach "$target_revision"
+(umask 022 && runuser -u "$DEPLOY_USER" -- git -C "$CHECKOUT_ROOT" checkout --quiet --detach "$target_revision")
 
 if bash "$PLATFORM_ROOT/scripts/deploy/deploy-production.sh" "$target_revision"; then
   rm -f -- "$failed_file"
