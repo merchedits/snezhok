@@ -54,7 +54,7 @@ MEDIA_OBJECT_ROOT="$PLATFORM_ROOT/data-v3/storage/objects"
 [[ "$CHECKOUT_ROOT" == "/home/merchedits/sites/snezhok-v3" && -d "$MEDIA_OBJECT_ROOT" ]] \
   || { echo "canonical media object directory is missing" >&2; exit 1; }
 setfacl -m u:www-data:--x "$CHECKOUT_ROOT"
-runuser -u www-data -- test -x "$CHECKOUT_ROOT"
+runuser -u www-data -- sh -c 'test -x "$1"' _ "$CHECKOUT_ROOT"
 runuser -u www-data -- test -x "$MEDIA_OBJECT_ROOT"
 "$SCRIPT_DIR/verify-media-storage.sh"
 
