@@ -43,6 +43,7 @@
       "icons/icon.ico"
     ],
     "publisher": "Snezhok",
+    "homepage": "https://chat.merchedits.xyz",
     "category": "SocialNetworking",
     "shortDescription": "Private messenger with voice, video and screen sharing",
     "longDescription": "Snezhok is a fast, private messenger combining Telegram-style chats and media with Discord-grade voice, video, and 60fps screen sharing.",
@@ -52,10 +53,20 @@
         "type": "embedBootstrapper"
       },
       "nsis": {
-        "displayLanguageSelector": true,
+        "displayLanguageSelector": false,
         "languages": ["Russian", "English"],
-        "installMode": "currentUser",
-        "compression": "lzma"
+        "installMode": "perMachine",
+        "compression": "lzma",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "sidebarImage": "nsis/sidebar.bmp",
+        "headerImage": "nsis/header.bmp",
+        "uninstallerHeaderImage": "nsis/uninstaller-header.bmp",
+        "installerHooks": "nsis/hooks.nsh",
+        "customLanguageFiles": {
+          "Russian": "nsis/languages/Russian.nsh",
+          "English": "nsis/languages/English.nsh"
+        }
       }
     }
   }
