@@ -13,8 +13,12 @@ export type SmtpSettings = {
   ehloHost?: string | undefined;
 };
 
+export function isResendConfigured(): boolean {
+  return Boolean(config.RESEND_API_KEY?.trim() && (config.RESEND_FROM?.trim() || config.SMTP_FROM?.trim()));
+}
+
 export function isEmailDeliveryConfigured(): boolean {
-  return Boolean(config.SMTP_HOST?.trim() && config.SMTP_FROM?.trim());
+  return isResendConfigured() || Boolean(config.SMTP_HOST?.trim() && config.SMTP_FROM?.trim());
 }
 
 export function extractEmailAddress(raw: string): string {
@@ -41,13 +45,12 @@ function dotStuff(content: string): string {
   return content.replace(/\r?\n/g, "\r\n").replace(/^\./gm, "..");
 }
 
-function buildResetEmailMime(to: string, fromAddress: string, code: string, username: string, ehloHost: string): string {
+export function buildResetEmailContent(code: string, username: string) {
   const subject = "Снежок — Код сброса пароля / Password reset code";
-  const boundary = `snezhok-${randomUUID().replace(/-/g, "")}`;
   const safeUser = escapeHtml(username);
   const safeCode = escapeHtml(code);
 
-  const plainText = [
+  const text = [
     `Здравствуйте, ${username}!`,
     "",
     `Ваш код для сброса пароля в Снежке: ${code}`,
@@ -71,6 +74,13 @@ function buildResetEmailMime(to: string, fromAddress: string, code: string, user
     "</div></body></html>",
   ].join("");
 
+  return { subject, text, html };
+}
+
+function buildResetEmailMime(to: string, fromAddress: string, code: string, username: string, ehloHost: string): string {
+  const { subject, text, html } = buildResetEmailContent(code, username);
+  const boundary = `snezhok-${randomUUID().replace(/-/g, "")}`;
+
   const headers = [
     `Date: ${new Date().toUTCString()}`,
     `Message-ID: <${randomUUID()}@${ehloHost}>`,
@@ -86,7 +96,7 @@ function buildResetEmailMime(to: string, fromAddress: string, code: string, user
     "Content-Type: text/plain; charset=UTF-8",
     "Content-Transfer-Encoding: 8bit",
     "",
-    plainText,
+    text,
     `--${boundary}`,
     "Content-Type: text/html; charset=UTF-8",
     "Content-Transfer-Encoding: 8bit",
@@ -96,6 +106,38 @@ function buildResetEmailMime(to: string, fromAddress: string, code: string, user
   ].join("\r\n");
 
   return `${headers.join("\r\n")}\r\n\r\n${dotStuff(body)}\r\n.`;
+}
+
+export async function sendResendMessage(
+  settings: { apiKey: string; from: string; endpoint?: string | undefined },
+  message: { to: string; subject: string; text: string; html: string },
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const fromValue = settings.from.includes("<") ? settings.from.trim() : `Snezhok <${settings.from.trim()}>`;
+  const endpoint = settings.endpoint ?? "https://api.resend.com/emails";
+  try {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${settings.apiKey.trim()}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from: fromValue,
+        to: [extractEmailAddress(message.to)],
+        subject: message.subject,
+        text: message.text,
+        html: message.html,
+      }),
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      return { ok: false, error: `Resend HTTP ${response.status}: ${detail.slice(0, 300)}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: `Resend request failed: ${err instanceof Error ? err.message : String(err)}` };
+  }
 }
 
 /**
@@ -231,6 +273,18 @@ export async function sendSmtpMessage(
 }
 
 export async function sendResetCodeEmail(to: string, code: string, username: string): Promise<boolean> {
+  if (isResendConfigured()) {
+    const apiKey = config.RESEND_API_KEY!.trim();
+    const from = (config.RESEND_FROM?.trim() || config.SMTP_FROM?.trim())!;
+    const content = buildResetEmailContent(code, username);
+    const result = await sendResendMessage({ apiKey, from }, { to, ...content });
+    if (!result.ok) {
+      console.error(`[snezhok-mailer] Password reset email failed via Resend: ${result.error}`);
+      return false;
+    }
+    return true;
+  }
+
   if (!config.SMTP_HOST?.trim() || !config.SMTP_FROM?.trim()) return false;
   const host = config.SMTP_HOST.trim();
   const port = config.SMTP_PORT ?? (config.SMTP_SECURE ? 465 : 587);

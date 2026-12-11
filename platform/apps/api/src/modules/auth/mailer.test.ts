@@ -1,7 +1,47 @@
 import assert from "node:assert/strict";
+import http from "node:http";
 import net from "node:net";
 import test from "node:test";
-import { extractEmailAddress, sendSmtpMessage } from "./mailer.js";
+import { buildResetEmailContent, extractEmailAddress, sendResendMessage, sendSmtpMessage } from "./mailer.js";
+
+test("sendResendMessage posts authenticated JSON email payload to Resend API", async () => {
+  const captured: { auth: string; payload: Record<string, unknown> | null } = { auth: "", payload: null };
+
+  const server = http.createServer((req, res) => {
+    captured.auth = String(req.headers.authorization ?? "");
+    let raw = "";
+    req.on("data", (chunk) => { raw += chunk; });
+    req.on("end", () => {
+      captured.payload = JSON.parse(raw) as Record<string, unknown>;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "email_test_123" }));
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+
+  try {
+    const content = buildResetEmailContent("654321", "merch");
+    const result = await sendResendMessage(
+      {
+        apiKey: "re_test_key_123",
+        from: "noreply@mail.merchedits.xyz",
+        endpoint: `http://127.0.0.1:${address.port}/emails`,
+      },
+      { to: "merch@merchedits.xyz", ...content },
+    );
+    assert.deepEqual(result, { ok: true });
+    assert.equal(captured.auth, "Bearer re_test_key_123");
+    assert.equal(captured.payload?.from, "Snezhok <noreply@mail.merchedits.xyz>");
+    assert.deepEqual(captured.payload?.to, ["merch@merchedits.xyz"]);
+    assert.match(String(captured.payload?.text), /654321/);
+    assert.match(String(captured.payload?.html), /654321/);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
 
 test("extractEmailAddress unwraps display-name formatted addresses cleanly", () => {
   assert.equal(extractEmailAddress("Snezhok <noreply@merchedits.xyz>"), "noreply@merchedits.xyz");

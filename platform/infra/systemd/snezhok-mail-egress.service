@@ -1,0 +1,12 @@
+[Unit]
+Description=Allow Snezhok transactional email egress through the Docker ingress guard
+Wants=network-online.target docker.service
+After=network-online.target docker.service swift-docker-guard.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/snezhok-mail-egress
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

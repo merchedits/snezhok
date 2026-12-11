@@ -148,6 +148,8 @@ services:
       CALL_PHANTOM_TIMEOUT_SECONDS: ${CALL_PHANTOM_TIMEOUT_SECONDS:-120}
       ANDROID_APK_PATH: /app/releases/snezhok-current.apk
       ANDROID_RELEASE_MANIFEST_PATH: /app/releases/android-current.json
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_FROM: ${RESEND_FROM:-}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_SECURE: ${SMTP_SECURE:-false}

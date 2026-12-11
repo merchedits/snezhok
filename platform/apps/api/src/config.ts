@@ -46,6 +46,8 @@ const schema = z.object({
   VAPID_PUBLIC_KEY: z.string().optional(),
   VAPID_PRIVATE_KEY: z.string().optional(),
   VAPID_SUBJECT: z.string().optional(),
+  RESEND_API_KEY: z.string().optional(),
+  RESEND_FROM: z.string().optional(),
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.preprocess((value) => (value === "" || value === undefined ? undefined : value), z.coerce.number().int().min(1).max(65_535).optional()),
   SMTP_USER: z.string().optional(),
