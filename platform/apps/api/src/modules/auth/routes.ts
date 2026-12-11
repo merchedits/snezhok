@@ -1,12 +1,25 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { ClientPlatform } from "@snezhok/contracts";
 import { loginSchema, registerSchema } from "@snezhok/contracts";
 import { z } from "zod";
 import { config } from "../../config.js";
 import { login, refresh, register, revokeOtherSessions, revokeSession, listSessions } from "./service.js";
+import { changePassword, confirmPasswordReset, regenerateRecoveryCodes, requestPasswordReset } from "./recovery.js";
 import { requireAuth } from "./middleware.js";
 
 const refreshSchema = z.object({ refreshToken: z.string().min(16).optional() });
 const sessionParams = z.object({ id: z.string().uuid() });
+const passwordResetRequestSchema = z.object({ identifier: z.string().trim().min(3).max(254) });
+const passwordResetConfirmSchema = z.object({
+  identifier: z.string().trim().min(3).max(254),
+  code: z.string().trim().min(6).max(32),
+  newPassword: z.string().min(8).max(256),
+});
+const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1).max(256),
+  newPassword: z.string().min(8).max(256),
+});
+const recoveryCodesSchema = z.object({ password: z.string().min(1).max(256) });
 
 export async function authRoutes(app: FastifyInstance) {
   app.post("/auth/register", { config: { rateLimit: { max: 5, timeWindow: "1 minute" } } }, async (request, reply) => {
@@ -49,13 +62,33 @@ export async function authRoutes(app: FastifyInstance) {
   app.post("/auth/sessions/revoke-others", { preHandler: requireAuth }, async (request) => {
     return { revoked: await revokeOtherSessions(request.auth.id, request.auth.sessionId) };
   });
+
+  app.post("/auth/password-reset/request", { config: { rateLimit: { max: 5, timeWindow: "15 minutes" } } }, async (request) => {
+    const body = passwordResetRequestSchema.parse(request.body);
+    return requestPasswordReset(body.identifier);
+  });
+
+  app.post("/auth/password-reset/confirm", { config: { rateLimit: { max: 10, timeWindow: "15 minutes" } } }, async (request) => {
+    const body = passwordResetConfirmSchema.parse(request.body);
+    return confirmPasswordReset(body);
+  });
+
+  app.post("/auth/change-password", { preHandler: requireAuth, config: { rateLimit: { max: 10, timeWindow: "15 minutes" } } }, async (request) => {
+    const body = changePasswordSchema.parse(request.body);
+    return changePassword(request.auth.id, request.auth.sessionId, body);
+  });
+
+  app.post("/auth/recovery-codes/regenerate", { preHandler: requireAuth, config: { rateLimit: { max: 5, timeWindow: "15 minutes" } } }, async (request) => {
+    const body = recoveryCodesSchema.parse(request.body);
+    return regenerateRecoveryCodes(request.auth.id, body.password);
+  });
 }
 
 function clientSafeSession(result: Awaited<ReturnType<typeof login>>) {
   const { platform, accessToken, refreshToken, ...safe } = result;
   return shouldExposeTokens(platform) ? { ...safe, accessToken, refreshToken } : safe;
 }
-export function shouldExposeTokens(platform: "web" | "android") { return platform === "android"; }
+export function shouldExposeTokens(platform: ClientPlatform) { return platform !== "web"; }
 
 function clientContext(request: FastifyRequest) {
   return { ipAddress: request.ip, userAgent: request.headers["user-agent"] ?? "" };

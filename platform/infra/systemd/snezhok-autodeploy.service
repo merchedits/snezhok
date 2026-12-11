@@ -1,0 +1,12 @@
+[Unit]
+Description=Snezhok automated production deployment
+After=docker.service network-online.target
+Wants=docker.service network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/snezhok/maintenance.env
+ExecStart=/usr/bin/bash /home/merchedits/sites/snezhok-v3/platform/scripts/deploy/autodeploy.sh
+TimeoutStartSec=20min
+StandardOutput=journal
+StandardError=journal

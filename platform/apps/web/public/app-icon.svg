@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <title>Иконка приложения «Снежок»</title>
+  <rect width="128" height="128" rx="32" fill="#D8C4FF"/>
+  <path d="M29 65c0-10 0-29 6-36 4-4 18 5 24 9 6-1 11-1 16 0 6-5 18-12 22-8 6 6 6 23 5 35 4 9 3 20-4 26-6 7-15 9-27 10l-10 10c-2 2-4 1-4-2v-8C38 100 25 90 26 77c0-4 1-8 3-12Z" fill="#FFFCF6" stroke="#251D30" stroke-width="4.5" stroke-linejoin="round"/>
+  <path d="M32 63c0-9 1-26 5-30 3-1 14 6 18 9-5 12-12 17-23 21Z" fill="#A989EA"/>
+  <circle cx="49" cy="73" r="4" fill="#251D30"/>
+  <circle cx="82" cy="73" r="4" fill="#251D30"/>
+  <path d="M61 78c0-3 9-3 9 0 0 2-3 4-4.5 4S61 80 61 78Z" fill="#B9446C"/>
+  <path d="M58 84c2 4 6 4 7.5 0 2 4 6 4 8 0" stroke="#251D30" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+</svg>

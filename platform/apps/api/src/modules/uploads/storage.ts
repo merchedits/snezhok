@@ -71,9 +71,21 @@ export async function stageObject(key: string) {
   const storageKey = `objects/${checksum.slice(0, 2)}/${checksum}-${generation}`;
   const target = objectPath(storageKey);
   await mkdir(path.dirname(target), { recursive: true });
-  try { await copyFile(source, target, constants.COPYFILE_EXCL); } catch (error) {
-    const exists = await stat(target).then(() => true).catch(() => false);
-    if (!exists) throw error;
+  // Prefer O(1) atomic rename on the same filesystem instead of copying up to
+  // 2 GiB synchronously; fall back to COPYFILE_EXCL only across mount boundaries.
+  try {
+    await rename(source, target);
+  } catch (renameError) {
+    const code = (renameError as NodeJS.ErrnoException)?.code;
+    if (code === "EXDEV") {
+      try { await copyFile(source, target, constants.COPYFILE_EXCL); } catch (copyError) {
+        const exists = await stat(target).then(() => true).catch(() => false);
+        if (!exists) throw copyError;
+      }
+    } else {
+      const exists = await stat(target).then(() => true).catch(() => false);
+      if (!exists) throw renameError;
+    }
   }
   const targetInfo = await stat(target);
   if (!targetInfo.isFile() || targetInfo.size !== info.size) throw new Error("Existing content-addressed object does not match the staged upload");
@@ -109,9 +121,28 @@ export async function removeUntrackedTemporaryFiles(activeKeys: Set<string>, old
  * Immutable objects with a database row are always retained. Symlinks and
  * malformed paths are ignored rather than followed.
  */
-export async function removeUntrackedObjectFiles(activeKeys: Set<string>, olderThanMs: number, limit = 500): Promise<number> {
+export async function removeUntrackedObjectFiles(
+  activeKeysOrLookup: Set<string> | ((keys: string[]) => Promise<Set<string>>),
+  olderThanMs: number,
+  limit = 500,
+): Promise<number> {
   const pending = [objectRoot];
+  const candidates: Array<{ target: string; storageKey: string }> = [];
   let removed = 0;
+
+  const flushBatch = async () => {
+    if (!candidates.length || removed >= limit) return;
+    const batch = candidates.splice(0, candidates.length);
+    const active = typeof activeKeysOrLookup === "function"
+      ? await activeKeysOrLookup(batch.map((item) => item.storageKey))
+      : activeKeysOrLookup;
+    for (const item of batch) {
+      if (removed >= limit || active.has(item.storageKey)) continue;
+      await rm(item.target, { force: true });
+      removed += 1;
+    }
+  };
+
   while (pending.length && removed < limit) {
     const directory = pending.pop()!;
     for (const entry of await readdir(directory, { withFileTypes: true }).catch(() => [])) {
@@ -124,16 +155,18 @@ export async function removeUntrackedObjectFiles(activeKeys: Set<string>, olderT
       if (!entry.isFile()) continue;
       const storageKey = path.relative(uploadRoot, target).split(path.sep).join("/");
       try {
-        if (objectPath(storageKey) !== target || activeKeys.has(storageKey)) continue;
+        if (objectPath(storageKey) !== target) continue;
       } catch {
         continue;
       }
+      if (typeof activeKeysOrLookup !== "function" && activeKeysOrLookup.has(storageKey)) continue;
       const info = await stat(target).catch(() => null);
       if (!info || info.mtimeMs > olderThanMs) continue;
-      await rm(target, { force: true });
-      removed += 1;
+      candidates.push({ target, storageKey });
+      if (candidates.length >= 200) await flushBatch();
     }
   }
+  await flushBatch();
   return removed;
 }
 

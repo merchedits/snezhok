@@ -15,7 +15,7 @@ import { assertUsersCanInteract } from "../users/privacy.js";
 import { mapUser, publicUserSelect, type PublicUserRow } from "../users/queries.js";
 import { requireGlobalPermission } from "../admin/policy.js";
 import {
-  requestCallMediaDrain, terminateChannelCalls, terminateServerCalls,
+  requestCallMediaDrain, revokeServerMemberCalls, terminateChannelCalls, terminateServerCalls,
 } from "../calls/mediaControl.js";
 import {
   channelAuthorization, mayAssignLegacyRole, mayAssignRole, mayGrantPermissions, mayManageMember, requireServerPermission,
@@ -380,7 +380,7 @@ export async function serverRoutes(app: FastifyInstance) {
       if (body.roleIds) await validateAssignableRoles(serverId, body.roleIds, actor, client);
       if (body.role) await client.query("UPDATE server_members SET role=$3 WHERE server_id=$1 AND user_id=$2", [serverId, userId, body.role]);
       if (body.roleIds) await replaceMemberRoles(serverId, userId, body.roleIds, request.auth.id, client);
-      const callEvents = body.role || body.roleIds ? await terminateServerCalls(client, serverId, "permission-changed") : [];
+      const callEvents = body.role || body.roleIds ? await revokeServerMemberCalls(client, serverId, userId, "permission-changed") : [];
       await writeAudit(client, serverId, request.auth.id, "member.updated", body, userId);
       return { event: await storeEvent(client, await serverRecipientIds(serverId, client), "membership:updated", { serverId, userId, state: "updated" }), callEvents };
     });
@@ -399,9 +399,9 @@ export async function serverRoutes(app: FastifyInstance) {
         const target = await serverAuthorization(serverId, userId, client);
         if (!mayManageMember(actor, target)) throw forbidden("You cannot remove this server member");
       }
-      const callEvents = await terminateServerCalls(client, serverId, userId === request.auth.id ? "member-left" : "member-kicked");
       const deleted = await client.query("DELETE FROM server_members WHERE server_id=$1 AND user_id=$2 AND role<>'owner'", [serverId, userId]);
       if (!deleted.rowCount) throw notFound("Server member not found");
+      const callEvents = await revokeServerMemberCalls(client, serverId, userId, userId === request.auth.id ? "member-left" : "member-kicked");
       await writeAudit(client, serverId, request.auth.id, userId === request.auth.id ? "member.left" : "member.kicked", {}, userId);
       const recipients = [userId, ...await serverRecipientIds(serverId, client)];
       return { event: await storeEvent(client, [...new Set(recipients)], "membership:updated", { serverId, userId, state: "removed" }), callEvents };
@@ -436,8 +436,8 @@ export async function serverRoutes(app: FastifyInstance) {
         [serverId, userId, request.auth.id, body.reason],
       );
       if (!inserted.rowCount) throw conflict("User is already banned");
-      const callEvents = await terminateServerCalls(client, serverId, "member-banned");
       await client.query("DELETE FROM server_members WHERE server_id=$1 AND user_id=$2", [serverId, userId]);
+      const callEvents = await revokeServerMemberCalls(client, serverId, userId, "member-banned");
       await writeAudit(client, serverId, request.auth.id, "member.banned", { reason: body.reason }, userId);
       return { event: await storeEvent(client, [userId, ...await serverRecipientIds(serverId, client)], "membership:updated", { serverId, userId, state: "removed" }), callEvents };
     });

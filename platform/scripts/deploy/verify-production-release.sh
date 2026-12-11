@@ -20,6 +20,12 @@ node -e 'const body=JSON.parse(process.argv[1]); if(body.status!=="ready"||body.
 "$SCRIPT_DIR/verify-media-storage.sh"
 
 compose=(docker compose --project-directory "$PLATFORM_ROOT" --file "$COMPOSE_FILE")
+if [[ -f /etc/snezhok/recovery-paused.compose.yml ]]; then
+  compose+=(--file /etc/snezhok/recovery-paused.compose.yml)
+fi
+if [[ -f /etc/snezhok/chat-subdomain.compose.yml ]]; then
+  compose+=(--file /etc/snezhok/chat-subdomain.compose.yml)
+fi
 for service in postgres app job-worker media-worker livekit; do
   container_id=$("${compose[@]}" ps --quiet "$service")
   [[ -n "$container_id" ]] || { echo "$service container is absent" >&2; exit 1; }
@@ -37,6 +43,15 @@ job_revision=$(docker inspect --format '{{index .Config.Labels "org.opencontaine
 tls_health=$(curl --fail --silent --show-error --max-time 10 \
   --resolve "$PUBLIC_HOST:443:$LOCAL_HTTPS_ADDRESS" "https://$PUBLIC_HOST/chat/api/v1/health")
 node -e 'const body=JSON.parse(process.argv[1]); if(body.status!=="ready"||body.revision!==process.argv[2]) process.exit(1)' "$tls_health" "$REVISION"
+
+if [[ -f /etc/snezhok/chat-subdomain.compose.yml ]]; then
+  chat_tls_health=$(curl --fail --silent --show-error --max-time 10 \
+    --resolve "chat.$PUBLIC_HOST:443:$LOCAL_HTTPS_ADDRESS" "https://chat.$PUBLIC_HOST/api/v1/health")
+  node -e 'const body=JSON.parse(process.argv[1]); if(body.status!=="ready"||body.revision!==process.argv[2]) process.exit(1)' "$chat_tls_health" "$REVISION"
+  chat_root_status=$(curl --silent --show-error --max-time 10 -o /dev/null --write-out '%{http_code}' \
+    --resolve "chat.$PUBLIC_HOST:443:$LOCAL_HTTPS_ADDRESS" "https://chat.$PUBLIC_HOST/")
+  [[ "$chat_root_status" == "200" ]] || { echo "chat subdomain root returned HTTP $chat_root_status" >&2; exit 1; }
+fi
 
 manifest=$(curl --fail --silent --show-error --max-time 10 "$API_ORIGIN/client/android/manifest")
 mapfile -t android_release < <(node -e 'const body=JSON.parse(process.argv[1]); const origin=body.downloadMirrors?.find((value)=>typeof value==="string"&&value.endsWith("/origin")); if(!Number.isSafeInteger(body.bytes)||body.bytes<1024||!/^\/[A-Za-z0-9_./-]+$/.test(body.downloadUrl)||!/^[0-9a-f]{40}$/.test(body.sourceRevision)||!/^\/[A-Za-z0-9_./-]+$/.test(origin??"")) process.exit(1); console.log(body.downloadUrl); console.log(body.sourceRevision); console.log(origin)' "$manifest")

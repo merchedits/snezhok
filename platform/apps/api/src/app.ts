@@ -72,7 +72,11 @@ export async function buildApp() {
       },
     },
   });
-  await app.register(cors, { origin: (origin, callback) => callback(null, !origin || config.APP_ORIGINS.includes(origin)), credentials: true });
+  const desktopOrigins = new Set(["http://tauri.localhost", "https://tauri.localhost", "tauri://localhost"]);
+  await app.register(cors, {
+    origin: (origin, callback) => callback(null, !origin || config.APP_ORIGINS.includes(origin) || desktopOrigins.has(origin)),
+    credentials: true,
+  });
   await app.register(cookie);
   await app.register(rateLimit, { max: 300, timeWindow: "1 minute" });
   app.addContentTypeParser("application/offset+octet-stream", { parseAs: "buffer" }, (_request, body, done) => done(null, body));

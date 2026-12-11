@@ -8,32 +8,31 @@ import {
   useState,
   type PropsWithChildren,
 } from "react";
+import { useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
+import { AppStoreContext, createAppStore, stateSetter, useAppState, type AppState, type FriendsTab } from "./store.js";
 import type {
   AppSettings,
   Attachment,
   BootstrapPayload,
-  CallUpdatePayload,
   FriendEntry,
   Id,
   Message,
   MessageKind,
   UserSummary,
 } from "@snezhok/contracts";
-import { api, RequestError, type AuthCredentials } from "../lib/api.js";
+import { api, RequestError, type AuthCredentials, type ConversationPreferences, type DeleteScope } from "../lib/api.js";
+import { desktop } from "../lib/desktopBridge.js";
 import {
-  cacheMessages,
   claimOfflineOwner,
   clearOfflineData,
-  enqueueOutbox,
-  loadCachedMessages,
-  loadOutbox,
-  removeOutbox,
-  updateOutbox,
-  type OutboxEntry,
 } from "../lib/offlineStore.js";
 import { closeRealtimeSocket, getRealtimeSocket } from "../lib/realtime.js";
-import { cacheBootstrap, cacheSelection, cachedBootstrap, cachedOwnerId, clearCachedSession, initialSelection, isPermanentOutboxFailure, mergeMessage, mergeMessages, outboxDelay, selectionKey, setCachedOwner, toPreview, userMessage, type StreamSelection } from "./appContextDomain.js";
-import { MessageActionsContext, TypingContext, type MessageActionsValue } from "./messageContexts.js";
+import { connectProjection } from "./realtimeProjection.js";
+import { LanguageContext, translate } from "../lib/i18n.js";
+import { useMessageOperations } from "./useMessageOperations.js";
+import { notifyMessage } from "../lib/notifications.js";
+import { cacheBootstrap, cacheSelection, cachedOwnerId, clearCachedSession, initialSelection, parseCache, selectionKey, setCachedOwner, userMessage, type StreamSelection } from "./appContextDomain.js";
 export type { StreamSelection } from "./appContextDomain.js";
 
 type AuthStatus = "checking" | "guest" | "ready";
@@ -41,10 +40,12 @@ type View = "stream" | "friends";
 
 export interface AppContextValue {
   status: AuthStatus;
+  verified: boolean;
   bootstrap: BootstrapPayload | null;
   me: UserSummary | null;
   selection: StreamSelection | null;
   view: View;
+  friendsTab: FriendsTab;
   messages: Message[];
   loadingMessages: boolean;
   hasOlderMessages: boolean;
@@ -53,67 +54,99 @@ export interface AppContextValue {
   drawerOpen: boolean;
   infoOpen: boolean;
   settingsOpen: boolean;
+  settingsSection: "voice" | null;
   searchOpen: boolean;
   pinsOpen: boolean;
   online: boolean;
   socketConnected: boolean;
   toast: string | null;
+  toastTone: "info" | "error";
   authError: string | null;
   login: (credentials: AuthCredentials) => Promise<void>;
   register: (credentials: AuthCredentials) => Promise<void>;
   logout: () => Promise<void>;
   refreshBootstrap: () => Promise<void>;
   selectStream: (selection: StreamSelection) => void;
-  showFriends: () => void;
+  showFriends: (tab?: FriendsTab) => void;
+  updateConversationPreferences: (id: Id, patch: ConversationPreferences) => Promise<void>;
   setDrawerOpen: (open: boolean) => void;
   setInfoOpen: (open: boolean) => void;
-  setSettingsOpen: (open: boolean) => void;
+  setSettingsOpen: (open: boolean, section?: "voice" | "profile") => void;
   setSearchOpen: (open: boolean) => void;
   setPinsOpen: (open: boolean) => void;
   setReplyingTo: (message: Message | null) => void;
   setEditing: (message: Message | null) => void;
   loadOlder: () => Promise<void>;
+  findMessage: (messageId: Id, active: () => boolean) => Promise<number>;
   sendMessage: (input: { text: string; kind: MessageKind; attachments: Attachment[] }) => Promise<void>;
+  editLatestMessage: () => boolean;
+  sendSticker: (sticker: import("../lib/stickers.js").Sticker) => Promise<void>;
   retryMessage: (message: Message) => Promise<void>;
   editMessage: (message: Message, text: string) => Promise<void>;
-  deleteMessage: (message: Message) => Promise<void>;
+  deleteMessage: (message: Message, scope: DeleteScope) => Promise<void>;
   reactToMessage: (message: Message, emoji: string) => Promise<void>;
   togglePin: (message: Message) => Promise<void>;
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   updateProfile: (patch: Partial<Pick<UserSummary, "displayName" | "bio" | "statusText">>) => Promise<void>;
   replaceFriend: (entry: FriendEntry) => void;
   removeFriendEntry: (userId: Id) => void;
-  announce: (message: string) => void;
+  announce: (message: string, values?: Record<string, string | number>) => void;
+  dismissToast: () => void;
+  pauseToast: () => void;
+  resumeToast: () => void;
+  clearAuthError: () => void;
   clearOfflineCache: () => Promise<void>;
 }
 
 const EMPTY_MESSAGES: Message[] = [];
-const EMPTY_TYPING: Id[] = [];
-
-const AppContext = createContext<AppContextValue | null>(null);
+type ProjectedState = Pick<AppContextValue, "verified" | "messages" | "loadingMessages" | "hasOlderMessages" | "me"> & Pick<AppState, "status" | "bootstrap" | "selection" | "view" | "friendsTab" | "replyingTo" | "editing" | "drawerOpen" | "infoOpen" | "settingsOpen" | "settingsSection" | "searchOpen" | "pinsOpen" | "online" | "socketConnected" | "toast" | "toastTone" | "authError">;
+type Actions = Omit<AppContextValue, keyof ProjectedState>;
+const AppActions = createContext<Actions | null>(null);
 
 export function AppProvider({ children }: PropsWithChildren) {
-  const [status, setStatus] = useState<AuthStatus>("checking");
-  const [bootstrap, setBootstrap] = useState<BootstrapPayload | null>(cachedBootstrap);
-  const [selection, setSelection] = useState<StreamSelection | null>(null);
-  const [view, setView] = useState<View>("stream");
-  const [messagesByStream, setMessagesByStream] = useState<Record<string, Message[]>>({});
-  const [cursors, setCursors] = useState<Record<string, string | null>>({});
-  const [loadingMessages, setLoadingMessages] = useState(false);
-  const [replyingTo, setReplyingTo] = useState<Message | null>(null);
-  const [editing, setEditing] = useState<Message | null>(null);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [infoOpen, setInfoOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [pinsOpen, setPinsOpen] = useState(false);
-  const [online, setOnline] = useState(navigator.onLine);
-  const [socketConnected, setSocketConnected] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
-  const [typingByStream, setTypingByStream] = useState<Record<Id, Id[]>>({});
-  const [authError, setAuthError] = useState<string | null>(null);
-  const selectionRef = useRef<StreamSelection | null>(null);
+  const [store] = useState(createAppStore);
+  const { status, bootstrap, verified } = useStore(store, useShallow(
+    (state) => ({ status: state.status, bootstrap: state.bootstrap, verified: state.verified }),
+  ));
+  const {
+    setStatus,
+    setBootstrap,
+    setSelection,
+    setView,
+    setMessagesByStream,
+    setCursors,
+    setReplyingTo,
+    setEditing,
+    setDrawerOpen,
+    setInfoOpen,
+    setSettingsOpen,
+    setSearchOpen,
+    setPinsOpen,
+    setOnline,
+    setSocketConnected,
+    setTypingByStream,
+    setAuthError,
+  } = useMemo(() => ({
+    setStatus: stateSetter(store, "status"),
+    setBootstrap: stateSetter(store, "bootstrap"),
+    setSelection: stateSetter(store, "selection"),
+    setView: stateSetter(store, "view"),
+    setMessagesByStream: stateSetter(store, "messagesByStream"),
+    setCursors: stateSetter(store, "cursors"),
+    setReplyingTo: stateSetter(store, "replyingTo"),
+    setEditing: stateSetter(store, "editing"),
+    setDrawerOpen: stateSetter(store, "drawerOpen"),
+    setInfoOpen: stateSetter(store, "infoOpen"),
+    setSettingsOpen: (open: boolean, section?: "voice" | "profile") => store.setState({ settingsOpen: open, settingsSection: open ? section ?? null : null }),
+    setSearchOpen: stateSetter(store, "searchOpen"),
+    setPinsOpen: stateSetter(store, "pinsOpen"),
+    setOnline: stateSetter(store, "online"),
+    setSocketConnected: stateSetter(store, "socketConnected"),
+    setTypingByStream: stateSetter(store, "typingByStream"),
+    setAuthError: stateSetter(store, "authError"),
+  }), [store]);
   const toastTimer = useRef<number | null>(null);
+  const toastDuration = useRef<number>(4000);
   const flushingOutbox = useRef(new Set<Id>());
   const settingsGeneration = useRef(0);
   const settingsQueue = useRef<Promise<void>>(Promise.resolve());
@@ -121,114 +154,166 @@ export function AppProvider({ children }: PropsWithChildren) {
   const sessionGeneration = useRef(0);
   const ownerRef = useRef<Id | null>(bootstrap?.me.id ?? null);
   const eventCursorRef = useRef(bootstrap?.eventCursor ?? 0);
-  const streamKindById = useRef(new Map<Id, StreamSelection["kind"]>());
-  streamKindById.current = new Map([
-    ...(bootstrap?.conversations.map((item) => [item.id, "conversation"] as const) ?? []),
-    ...(bootstrap?.channels.map((item) => [item.id, "channel"] as const) ?? []),
-  ]);
-
   const sessionIsActive = useCallback((generation: number, ownerId: Id | null) => (
     generation === sessionGeneration.current && ownerId !== null && ownerRef.current === ownerId
   ), []);
 
   const invalidateSession = useCallback(() => {
-    setTypingByStream({});
+    store.setState({
+      verified: false, typingByStream: {}, readByStream: {}, loadingByStream: {}, attachmentUpdates: {}, deletedByStream: {}, pinsRevision: {}, hiddenMessages: {}, pendingPreferences: {}, friendsTab: "all",
+      editing: null, replyingTo: null, searchOpen: false, pinsOpen: false, infoOpen: false, settingsOpen: false, settingsSection: null, drawerOpen: false, toast: null,
+    });
+    eventCursorRef.current = 0;
     sessionGeneration.current += 1;
     ownerRef.current = null;
     settingsGeneration.current += 1;
     flushingOutbox.current.clear();
-  }, []);
+  }, [store]);
 
-  const announce = useCallback((message: string) => {
-    setToast(message);
+  const dismissToast = useCallback(() => {
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), 2600);
+    toastTimer.current = null;
+    store.setState({ toast: null, toastTone: "info" });
+  }, [store]);
+
+  const pauseToast = useCallback(() => {
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    toastTimer.current = null;
   }, []);
 
-  const applyBootstrap = useCallback((payload: BootstrapPayload) => {
+  const resumeToast = useCallback(() => {
+    if (!store.getState().toast || toastTimer.current) return;
+    toastTimer.current = window.setTimeout(() => {
+      toastTimer.current = null;
+      store.setState({ toast: null, toastTone: "info" });
+    }, toastDuration.current);
+  }, [store]);
+
+  const clearAuthError = useCallback(() => setAuthError(null), [setAuthError]);
+
+  const announce = useCallback((message: string, values?: Record<string, string | number>) => {
+    const language = store.getState().bootstrap?.settings.language;
+    const localizedValues = values && Object.fromEntries(Object.entries(values).map(([key, value]) => [key, typeof value === "string" ? translate(language, value) : value]));
+    const rendered = translate(language, message, localizedValues);
+    const isWarning = /fail|could not|error|unable|incorrect|denied|permission|allow|не удалось|ошибк|неверн|запрещ|разреш/i.test(rendered);
+    toastDuration.current = isWarning || rendered.length > 56 ? 5600 : 4000;
+    store.setState({ toast: rendered, toastTone: isWarning ? "error" : "info" });
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => {
+      toastTimer.current = null;
+      store.setState({ toast: null, toastTone: "info" });
+    }, toastDuration.current);
+  }, [store]);
+
+  const applyBootstrap = useCallback((payload: BootstrapPayload, advanceCursor = true) => {
     ownerRef.current = payload.me.id;
-    eventCursorRef.current = Math.max(eventCursorRef.current, payload.eventCursor);
-    const currentPayload = payload.eventCursor === eventCursorRef.current
-      ? payload
-      : { ...payload, eventCursor: eventCursorRef.current };
+    const current = store.getState().bootstrap;
+    const currentPayload = current && current.me.id === payload.me.id && payload.eventCursor < eventCursorRef.current
+      ? { ...payload, conversations: current.conversations, channels: current.channels, friends: current.friends, eventCursor: current.eventCursor }
+      : payload;
+    if (advanceCursor) eventCursorRef.current = Math.max(eventCursorRef.current, currentPayload.eventCursor);
     setBootstrap(currentPayload);
     cacheBootstrap(currentPayload);
     setSelection((current) => {
-      if (current) return current;
-      const next = initialSelection(currentPayload);
-      selectionRef.current = next;
-      return next;
+      const streams = current?.kind === "conversation" ? currentPayload.conversations : currentPayload.channels;
+      return current && streams.some((item) => item.id === current.id) ? current : initialSelection(currentPayload);
     });
-  }, []);
+  }, [store]);
 
   const prepareOfflineOwner = useCallback(async (payload: BootstrapPayload) => {
+    await offlineClear.current.catch(() => undefined);
     const previous = cachedOwnerId();
     const changed = await claimOfflineOwner(payload.me.id);
     if (changed || (previous && previous !== payload.me.id)) {
+      eventCursorRef.current = 0;
+      store.setState({ readByStream: {}, attachmentUpdates: {}, typingByStream: {}, loadingByStream: {} });
       clearCachedSession({ preserveOwner: true });
       setMessagesByStream({});
       setCursors({});
       setSelection(null);
-      selectionRef.current = null;
     }
     setCachedOwner(payload.me.id);
     ownerRef.current = payload.me.id;
-  }, []);
+  }, [store]);
 
   const refreshBootstrap = useCallback(async () => {
     const generation = sessionGeneration.current;
     const ownerId = ownerRef.current;
     const payload = await api.bootstrap();
     if (!sessionIsActive(generation, ownerId) || payload.me.id !== ownerId) return;
-    await prepareOfflineOwner(payload);
-    if (!sessionIsActive(generation, ownerId)) return;
     applyBootstrap(payload);
-  }, [applyBootstrap, prepareOfflineOwner, sessionIsActive]);
+  }, [applyBootstrap, sessionIsActive]);
 
   useEffect(() => {
     let active = true;
+    let checking = false;
     const generation = sessionGeneration.current;
-    api.me()
-      .then(async () => {
+    const verify = async () => {
+      const cached = store.getState().bootstrap;
+      if (checking || store.getState().verified || generation !== sessionGeneration.current) return;
+      checking = true;
+      try {
+        const identity = await api.me();
+        if (!active || generation !== sessionGeneration.current) return;
+        const sameOwner = cached?.me.id === identity.user.id;
+        if (cached && !sameOwner) {
+          store.setState({ status: "checking", bootstrap: null, selection: null, messagesByStream: {}, cursors: {} });
+        }
         const payload = await api.bootstrap();
         if (!active || generation !== sessionGeneration.current) return;
+        if (payload.me.id !== identity.user.id) throw new Error("Session changed during verification");
         await prepareOfflineOwner(payload);
         if (!active || generation !== sessionGeneration.current) return;
-        applyBootstrap(payload);
-        setStatus("ready");
-      })
-      .catch((error: unknown) => {
-        if (!active) return;
+        applyBootstrap(payload, !sameOwner);
+        const mobileInbox = !cached && Boolean(window.matchMedia?.("(max-width: 679px)").matches);
+        store.setState(mobileInbox ? { verified: true, status: "ready", drawerOpen: true } : { verified: true, status: "ready" });
+      } catch (error) {
+        if (!active || generation !== sessionGeneration.current) return;
         if (error instanceof RequestError && error.status === 401) {
-          setBootstrap(null);
-          setStatus("guest");
-        } else if (cachedBootstrap()) {
+          window.dispatchEvent(new Event("snezhok:auth-expired"));
+        } else if (store.getState().bootstrap) {
           setStatus("ready");
         } else {
           setAuthError(userMessage(error));
           setStatus("guest");
         }
-      });
-    return () => { active = false; };
-  }, [applyBootstrap, prepareOfflineOwner]);
+      } finally { checking = false; }
+    };
+    const retry = () => { if (store.getState().bootstrap) void verify(); };
+    const onVisible = () => { if (document.visibilityState === "visible") retry(); };
+    void verify();
+    window.addEventListener("online", retry);
+    window.addEventListener("focus", retry);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      active = false;
+      window.removeEventListener("online", retry);
+      window.removeEventListener("focus", retry);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [applyBootstrap, prepareOfflineOwner, store]);
 
   useEffect(() => {
     const expire = () => {
+      const state = store.getState();
+      const hadSession = Boolean(ownerRef.current || state.bootstrap || state.status === "ready");
+      const accountId = ownerRef.current ?? undefined;
       invalidateSession();
       closeRealtimeSocket();
       setBootstrap(null);
       setSelection(null);
-      selectionRef.current = null;
       setMessagesByStream({});
       setCursors({});
       clearCachedSession();
+      if (desktop.isDesktop()) void desktop.clearVaultSession(accountId).catch(() => undefined);
       offlineClear.current = clearOfflineData();
       void offlineClear.current.catch(() => undefined);
+      setAuthError(hadSession ? "Your session has expired. Sign in again." : null);
       setStatus("guest");
     };
     window.addEventListener("snezhok:auth-expired", expire);
     return () => window.removeEventListener("snezhok:auth-expired", expire);
-  }, [invalidateSession]);
+  }, [invalidateSession, store]);
 
   useEffect(() => {
     const onOnline = () => setOnline(true);
@@ -241,124 +326,45 @@ export function AppProvider({ children }: PropsWithChildren) {
     };
   }, []);
 
+  const { loadMessages, loadOlder, findMessage, sendMessage, sendSticker, editLatestMessage, retryMessage, editMessage, deleteMessage, reactToMessage, togglePin } = useMessageOperations(
+    store, { sessionGeneration, ownerRef, sessionIsActive, flushingOutbox }, announce,
+  );
+
   useEffect(() => {
-    if (status !== "ready" || !bootstrap) return;
+    if (status !== "ready" || !bootstrap || !verified) return;
     const socket = getRealtimeSocket();
-    const onCreated = (message: Message) => {
-      const key = `${message.streamKind}:${message.streamId}`;
-      setMessagesByStream((current) => {
-        const loaded = current[key];
-        const next = mergeMessage(loaded || [], message);
-        if (loaded) void cacheMessages(key, next);
-        else void loadCachedMessages(key).then((cached) => cacheMessages(key, mergeMessage(cached, message)));
-        return { ...current, [key]: next };
-      });
-      if (message.clientId) void removeOutbox(message.clientId).catch(() => undefined);
-    };
-    const onUpdated = (message: Message) => onCreated(message);
-    const onDeleted = ({ id, streamId, deletedAt }: { id: Id; streamId: Id; deletedAt: number }) => {
-      const kind = streamKindById.current.get(streamId);
-      if (!kind) return;
-      const key = `${kind}:${streamId}`;
-      setMessagesByStream((current) => {
-        const loaded = current[key];
-        if (!loaded) {
-          void loadCachedMessages(key).then((cached) => {
-            const next = cached.map((message) => message.id === id ? { ...message, deletedAt, text: "", attachments: [] } : message);
-            if (next.some((message, index) => message !== cached[index])) void cacheMessages(key, next);
-          });
-          return current;
-        }
-        const next = loaded.map((message) => message.id === id ? { ...message, deletedAt, text: "", attachments: [] } : message);
-        if (!next.some((message, index) => message !== loaded[index])) return current;
-        void cacheMessages(key, next);
-        return { ...current, [key]: next };
-      });
-    };
-    const onConversation = (conversation: BootstrapPayload["conversations"][number]) => {
-      setBootstrap((current) => current ? { ...current, conversations: [...current.conversations.filter((item) => item.id !== conversation.id), conversation].sort((a, b) => b.updatedAt - a.updatedAt) } : current);
-    };
-    const onChannel = (channel: BootstrapPayload["channels"][number]) => {
-      setBootstrap((current) => current ? { ...current, channels: current.channels.map((item) => item.id === channel.id ? channel : item) } : current);
-    };
-    const onFriend = (entry: FriendEntry) => {
-      setBootstrap((current) => current ? { ...current, friends: [...current.friends.filter((item) => item.user.id !== entry.user.id), entry] } : current);
-    };
-    const onPresence = ({ userId, presence, lastSeenAt }: { userId: Id; presence: UserSummary["presence"]; lastSeenAt: number }) => {
-      setBootstrap((current) => {
-        if (!current) return current;
-        const updateUser = (user: UserSummary) => user.id === userId ? { ...user, presence, lastSeenAt } : user;
-        return {
-          ...current,
-          friends: current.friends.map((entry) => ({ ...entry, user: updateUser(entry.user) })),
-          conversations: current.conversations.map((conversation) => ({ ...conversation, participants: conversation.participants.map(updateUser) })),
-          channels: current.channels.map((channel) => ({ ...channel, connectedMembers: channel.connectedMembers.map(updateUser) })),
-        };
-      });
-    };
-    const onTyping = ({ streamId, userId, typing }: { streamId: Id; userId: Id; typing: boolean }) => {
-      if (userId === bootstrap.me.id) return;
-      setTypingByStream((current) => {
-        if ((current[streamId]?.includes(userId) ?? false) === typing) return current;
-        const users = new Set(current[streamId] || []);
-        if (typing) users.add(userId); else users.delete(userId);
-        return { ...current, [streamId]: [...users] };
-      });
-    };
-    const onSyncReady = ({ cursor }: { cursor: number }) => {
-      if (cursor <= eventCursorRef.current) return;
-      eventCursorRef.current = cursor;
-      setBootstrap((current) => {
-        if (!current || cursor <= current.eventCursor) return current;
-        const next = { ...current, eventCursor: cursor };
-        cacheBootstrap(next);
-        return next;
-      });
-    };
-    const onCallUpdated = (payload: CallUpdatePayload) => {
-      window.dispatchEvent(new CustomEvent("snezhok:call-updated", { detail: payload }));
-    };
+    const ownerId = bootstrap.me.id;
+    const generation = sessionGeneration.current;
+    const projection = connectProjection(socket, store, eventCursorRef, {
+      active: () => sessionIsActive(generation, ownerId),
+      onMessage: (message, state) => notifyMessage(message, state.bootstrap!, (target) => selectStream(target)),
+      onCall: (payload) => window.dispatchEvent(new CustomEvent("snezhok:call-updated", { detail: payload })),
+    });
     const onConnect = () => {
       setSocketConnected(true);
-      socket.emit("sync:resume", { cursor: eventCursorRef.current }, (accepted) => {
-        if (!accepted) void refreshBootstrap();
+      projection.resume(() => {
+        void refreshBootstrap().then(() => {
+          const active = store.getState().selection;
+          if (active) void loadMessages(active);
+        }).catch(() => undefined);
       });
-      const active = selectionRef.current;
+      const active = store.getState().selection;
       if (active) socket.emit("stream:join", { streamId: active.id }, () => undefined);
     };
     const onDisconnect = () => { setSocketConnected(false); setTypingByStream({}); };
 
     socket.on("connect", onConnect);
     socket.on("disconnect", onDisconnect);
-    socket.on("message:created", onCreated);
-    socket.on("message:updated", onUpdated);
-    socket.on("message:deleted", onDeleted);
-    socket.on("conversation:updated", onConversation);
-    socket.on("channel:updated", onChannel);
-    socket.on("friend:updated", onFriend);
-    socket.on("presence:updated", onPresence);
-    socket.on("typing:updated", onTyping);
-    socket.on("sync:ready", onSyncReady);
-    socket.on("call:updated", onCallUpdated);
-    socket.connect();
+    if (socket.connected) onConnect(); else socket.connect();
 
     return () => {
+      projection.dispose();
       socket.off("connect", onConnect);
       socket.off("disconnect", onDisconnect);
-      socket.off("message:created", onCreated);
-      socket.off("message:updated", onUpdated);
-      socket.off("message:deleted", onDeleted);
-      socket.off("conversation:updated", onConversation);
-      socket.off("channel:updated", onChannel);
-      socket.off("friend:updated", onFriend);
-      socket.off("presence:updated", onPresence);
-      socket.off("typing:updated", onTyping);
-      socket.off("sync:ready", onSyncReady);
-      socket.off("call:updated", onCallUpdated);
       closeRealtimeSocket();
       setSocketConnected(false);
     };
-  }, [bootstrap?.me.id, refreshBootstrap, status]);
+  }, [bootstrap?.me.id, refreshBootstrap, sessionIsActive, status, store, verified]);
 
   const authenticate = useCallback(async (mode: "login" | "register", credentials: AuthCredentials) => {
     invalidateSession();
@@ -367,32 +373,49 @@ export function AppProvider({ children }: PropsWithChildren) {
     try {
       await offlineClear.current.catch(() => undefined);
       if (mode === "login") await api.login(credentials);
-      else await api.register(credentials);
+      else {
+        await api.register(credentials);
+        const guestLang = parseCache<string>("snezhok.guest.language");
+        const guestTheme = parseCache<string>("snezhok.guest.theme");
+        const guestPatch: Partial<AppSettings> = {};
+        if (guestLang === "en" || guestLang === "ru") guestPatch.language = guestLang;
+        if (guestTheme === "light" || guestTheme === "dark" || guestTheme === "system") guestPatch.theme = guestTheme;
+        if (Object.keys(guestPatch).length > 0) await api.settings.update(guestPatch).catch(() => undefined);
+      }
       const payload = await api.bootstrap();
       if (generation !== sessionGeneration.current) return;
       await prepareOfflineOwner(payload);
       if (generation !== sessionGeneration.current) return;
       applyBootstrap(payload);
-      setStatus("ready");
+      const mobileInbox = Boolean(window.matchMedia?.("(max-width: 679px)").matches);
+      store.setState({ verified: true, status: "ready", drawerOpen: mobileInbox });
     } catch (error) {
-      const message = userMessage(error);
-      setAuthError(message);
+      if (error instanceof RequestError) {
+        if (error.status === 429) setAuthError("Too many attempts. Try again in a moment.");
+        else if (error.status === 409 && /username/i.test(error.message)) setAuthError("This username is already taken.");
+        else if (error.status === 409 && /email/i.test(error.message)) setAuthError("This email is already registered.");
+        else if (error.status === 401) setAuthError("Incorrect username or password.");
+        else if (error.status >= 500) setAuthError("The server is temporarily unavailable. Try again in a moment.");
+        else setAuthError(mode === "login" ? "Could not sign in. Check your username and password." : "Could not create your account. Check the fields and try again.");
+      } else {
+        setAuthError("Check your internet connection and try again.");
+      }
       throw error;
     }
-  }, [applyBootstrap, invalidateSession, prepareOfflineOwner]);
+  }, [applyBootstrap, invalidateSession, prepareOfflineOwner, store]);
 
   const logout = useCallback(async () => {
+    const accountId = ownerRef.current ?? undefined;
     invalidateSession();
     const lifecycle: Promise<unknown>[] = [];
     window.dispatchEvent(new CustomEvent("snezhok:before-logout", {
       detail: { waitUntil: (promise: Promise<unknown>) => lifecycle.push(promise) },
     }));
     await Promise.allSettled(lifecycle);
-    try { await api.logout(); } finally {
+    try { await api.logout(accountId); } finally {
       closeRealtimeSocket();
       setBootstrap(null);
       setSelection(null);
-      selectionRef.current = null;
       setMessagesByStream({});
       setCursors({});
       clearCachedSession();
@@ -402,46 +425,15 @@ export function AppProvider({ children }: PropsWithChildren) {
     }
   }, [invalidateSession]);
 
-  const loadMessages = useCallback(async (target: StreamSelection, cursor?: string) => {
-    const generation = sessionGeneration.current;
-    const ownerId = ownerRef.current;
-    const key = selectionKey(target);
-    setLoadingMessages(true);
-    try {
-      const page = await api.messages(target.kind, target.id, cursor);
-      if (!sessionIsActive(generation, ownerId)) return;
-      setMessagesByStream((current) => {
-        const existing = current[key] || [];
-        // Server pages are reduced last so an acknowledged message replaces
-        // its optimistic row by clientId instead of the stale row winning.
-        const combined = cursor ? [...existing, ...page.items] : [...existing.filter((item) => item.pending || item.failed), ...page.items];
-        const unique = mergeMessages(combined);
-        void cacheMessages(key, unique);
-        return { ...current, [key]: unique };
-      });
-      setCursors((current) => ({ ...current, [key]: page.nextCursor }));
-      const latest = page.items.at(-1);
-      if (latest) {
-        await api.markRead(target.kind, target.id, latest.sequence).catch(() => undefined);
-        if (sessionIsActive(generation, ownerId)) getRealtimeSocket().emit("read:set", { streamId: target.id, sequence: latest.sequence });
-      }
-    } catch (error) {
-      if (sessionIsActive(generation, ownerId) && !(messagesByStream[key]?.length)) announce(userMessage(error));
-    } finally {
-      if (sessionIsActive(generation, ownerId)) setLoadingMessages(false);
-    }
-  }, [announce, messagesByStream, sessionIsActive]);
-
   const selectStream = useCallback((next: StreamSelection) => {
-    const previous = selectionRef.current;
+    const previous = store.getState().selection;
     if (previous?.id === next.id && previous.kind === next.kind) {
       setView("stream");
       setDrawerOpen(false);
       return;
     }
     const socket = getRealtimeSocket();
-    if (previous) socket.emit("stream:leave", { streamId: previous.id });
-    selectionRef.current = next;
+    if (previous && socket.connected) socket.emit("stream:leave", { streamId: previous.id });
     setSelection(next);
     cacheSelection(next);
     setView("stream");
@@ -449,284 +441,9 @@ export function AppProvider({ children }: PropsWithChildren) {
     setEditing(null);
     setDrawerOpen(false);
     setInfoOpen(false);
-    socket.emit("stream:join", { streamId: next.id }, () => undefined);
-  }, []);
-
-  useEffect(() => {
-    if (!selection || status !== "ready") return;
-    selectionRef.current = selection;
-    const key = selectionKey(selection);
-    let active = true;
-    void loadCachedMessages(key).then((cached) => {
-      if (active && cached.length) setMessagesByStream((current) => ({
-        ...current,
-        [key]: mergeMessages([...cached, ...(current[key] || [])]),
-      }));
-    }).finally(() => { if (active) void loadMessages(selection); });
-    return () => { active = false; };
-    // The active stream changes explicitly through selectStream.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, selection?.id, selection?.kind]);
-
-  const loadOlder = useCallback(async () => {
-    if (!selection) return;
-    const cursor = cursors[selectionKey(selection)];
-    if (cursor) await loadMessages(selection, cursor);
-  }, [cursors, loadMessages, selection]);
-
-  const sendMessage = useCallback(async ({ text, kind, attachments }: { text: string; kind: MessageKind; attachments: Attachment[] }) => {
-    if (!selection || !bootstrap?.me) return;
-    const generation = sessionGeneration.current;
-    const ownerId = bootstrap.me.id;
-    const clientId = crypto.randomUUID();
-    const key = selectionKey(selection);
-    const optimistic: Message = {
-      id: clientId,
-      clientId,
-      streamId: selection.id,
-      streamKind: selection.kind,
-      sequence: Date.now(),
-      sender: bootstrap.me,
-      kind,
-      text,
-      replyTo: replyingTo ? toPreview(replyingTo) : null,
-      forwardedFrom: null,
-      attachments,
-      reactions: [],
-      createdAt: Date.now(),
-      editedAt: null,
-      deletedAt: null,
-      pinnedAt: null,
-      pending: true,
-    };
-    const outbox: OutboxEntry = {
-      clientId, streamId: selection.id, streamKind: selection.kind, text, kind,
-      replyToId: replyingTo?.id || null,
-      attachmentIds: attachments.map((attachment) => attachment.id),
-      optimistic, createdAt: Date.now(),
-    };
-    try {
-      await enqueueOutbox(outbox);
-    } catch (error) {
-      if (sessionIsActive(generation, ownerId)) announce(`Message was not queued: ${userMessage(error)}`);
-      throw error;
-    }
-    if (!sessionIsActive(generation, ownerId)) {
-      await removeOutbox(clientId).catch(() => undefined);
-      return;
-    }
-    setMessagesByStream((current) => {
-      const next = mergeMessage(current[key] || [], optimistic);
-      void cacheMessages(key, next);
-      return { ...current, [key]: next };
-    });
-    setReplyingTo(null);
-    let result: { message: Message };
-    try {
-      result = await api.sendMessage(selection.kind, selection.id, {
-        clientId,
-        text,
-        kind,
-        replyToId: replyingTo?.id || null,
-        attachmentIds: attachments.map((attachment) => attachment.id),
-      });
-    } catch (error) {
-      if (!sessionIsActive(generation, ownerId)) {
-        await removeOutbox(clientId).catch(() => undefined);
-        return;
-      }
-      setMessagesByStream((current) => {
-        const next = (current[key] || []).map((message) => message.id === clientId ? { ...message, pending: false, failed: true } : message);
-        void cacheMessages(key, next);
-        return { ...current, [key]: next };
-      });
-      if (navigator.onLine) announce(userMessage(error));
-      return;
-    }
-    if (!sessionIsActive(generation, ownerId)) {
-      await removeOutbox(clientId).catch(() => undefined);
-      return;
-    }
-    setMessagesByStream((current) => {
-      const next = mergeMessage(current[key] || [], result.message);
-      void cacheMessages(key, next);
-      return { ...current, [key]: next };
-    });
-    await removeOutbox(clientId).catch((error) => announce(`Message sent, but offline queue cleanup failed: ${userMessage(error)}`));
-  }, [announce, bootstrap?.me, replyingTo, selection, sessionIsActive]);
-
-  const editMessage = useCallback(async (message: Message, text: string) => {
-    const generation = sessionGeneration.current;
-    const ownerId = ownerRef.current;
-    try {
-      const result = await api.editMessage(message.id, text);
-      if (!sessionIsActive(generation, ownerId)) return;
-      const key = `${message.streamKind}:${message.streamId}`;
-      setMessagesByStream((current) => ({ ...current, [key]: mergeMessage(current[key] || [], result.message) }));
-      setEditing(null);
-    } catch (error) { if (sessionIsActive(generation, ownerId)) announce(userMessage(error)); }
-  }, [announce, sessionIsActive]);
-
-  const retryMessage = useCallback(async (message: Message) => {
-    const generation = sessionGeneration.current;
-    const ownerId = ownerRef.current;
-    if (!ownerId) return;
-    const key = `${message.streamKind}:${message.streamId}`;
-    const clientId = message.clientId ?? message.id;
-    try { await enqueueOutbox({
-      clientId, streamId: message.streamId, streamKind: message.streamKind, text: message.text, kind: message.kind,
-      replyToId: message.replyTo?.id || null, attachmentIds: message.attachments.map((attachment) => attachment.id),
-      optimistic: { ...message, clientId, pending: true, failed: false }, createdAt: message.createdAt,
-    }); } catch (error) {
-      if (sessionIsActive(generation, ownerId)) announce(`Message was not queued: ${userMessage(error)}`);
-      return;
-    }
-    if (!sessionIsActive(generation, ownerId)) {
-      await removeOutbox(clientId).catch(() => undefined);
-      return;
-    }
-    setMessagesByStream((current) => ({ ...current, [key]: (current[key] || []).map((item) => item.id === message.id ? { ...item, failed: false, pending: true } : item) }));
-    try {
-      const result = await api.sendMessage(message.streamKind, message.streamId, {
-        clientId,
-        text: message.text,
-        kind: message.kind,
-        replyToId: message.replyTo?.id || null,
-        attachmentIds: message.attachments.map((attachment) => attachment.id),
-      });
-      if (!sessionIsActive(generation, ownerId)) {
-        await removeOutbox(clientId).catch(() => undefined);
-        return;
-      }
-      setMessagesByStream((current) => ({ ...current, [key]: mergeMessage(current[key] || [], result.message) }));
-      await removeOutbox(clientId).catch((error) => announce(`Message sent, but offline queue cleanup failed: ${userMessage(error)}`));
-    } catch (error) {
-      if (!sessionIsActive(generation, ownerId)) {
-        await removeOutbox(clientId).catch(() => undefined);
-        return;
-      }
-      setMessagesByStream((current) => ({ ...current, [key]: (current[key] || []).map((item) => item.id === message.id ? { ...item, pending: false, failed: true } : item) }));
-      announce(userMessage(error));
-    }
-  }, [announce, sessionIsActive]);
-
-  const flushOutbox = useCallback(async () => {
-    if (!navigator.onLine) return;
-    const generation = sessionGeneration.current;
-    const ownerId = ownerRef.current;
-    if (!ownerId) return;
-    let entries: OutboxEntry[];
-    try { entries = await loadOutbox(); }
-    catch (error) {
-      if (sessionIsActive(generation, ownerId)) announce(`Offline queue unavailable: ${userMessage(error)}`);
-      return;
-    }
-    if (!sessionIsActive(generation, ownerId)) return;
-    for (const entry of entries) {
-      if (!sessionIsActive(generation, ownerId)) return;
-      if ((entry.nextAttemptAt ?? 0) > Date.now()) continue;
-      if (flushingOutbox.current.has(entry.clientId)) continue;
-      flushingOutbox.current.add(entry.clientId);
-      const key = `${entry.streamKind}:${entry.streamId}`;
-      setMessagesByStream((current) => {
-        const next = mergeMessage(current[key] || [], { ...entry.optimistic, pending: true, failed: false });
-        return { ...current, [key]: next };
-      });
-      try {
-        const result = await api.sendMessage(entry.streamKind, entry.streamId, {
-          clientId: entry.clientId, text: entry.text, kind: entry.kind,
-          replyToId: entry.replyToId, attachmentIds: entry.attachmentIds,
-        });
-        if (!sessionIsActive(generation, ownerId)) return;
-        setMessagesByStream((current) => {
-          const next = mergeMessage(current[key] || [], result.message);
-          void cacheMessages(key, next);
-          return { ...current, [key]: next };
-        });
-        await removeOutbox(entry.clientId).catch((error) => announce(`Message sent, but offline queue cleanup failed: ${userMessage(error)}`));
-      } catch (error) {
-        if (!sessionIsActive(generation, ownerId)) return;
-        setMessagesByStream((current) => ({ ...current, [key]: (current[key] || []).map((item) => item.clientId === entry.clientId ? { ...item, pending: false, failed: true } : item) }));
-        if (isPermanentOutboxFailure(error)) {
-          await removeOutbox(entry.clientId).catch((storageError) => announce(`Offline queue cleanup failed: ${userMessage(storageError)}`));
-        } else {
-          const attempts = (entry.attempts ?? 0) + 1;
-          await updateOutbox({ ...entry, attempts, nextAttemptAt: Date.now() + outboxDelay(attempts) })
-            .catch((storageError) => announce(`Offline queue update failed: ${userMessage(storageError)}`));
-        }
-      } finally {
-        flushingOutbox.current.delete(entry.clientId);
-      }
-    }
-  }, [announce, sessionIsActive]);
-
-  useEffect(() => {
-    if (status !== "ready") return;
-    let active = true;
-    const generation = sessionGeneration.current;
-    const ownerId = ownerRef.current;
-    void loadOutbox().then((entries) => {
-      if (!active || !sessionIsActive(generation, ownerId)) return;
-      setMessagesByStream((current) => {
-        const next = { ...current };
-        for (const entry of entries) {
-          const key = `${entry.streamKind}:${entry.streamId}`;
-          next[key] = mergeMessage(next[key] || [], { ...entry.optimistic, pending: navigator.onLine, failed: !navigator.onLine });
-        }
-        return next;
-      });
-    }).catch((error) => { if (active && sessionIsActive(generation, ownerId)) announce(`Offline queue unavailable: ${userMessage(error)}`); });
-    return () => { active = false; };
-  }, [announce, sessionIsActive, status]);
-
-  useEffect(() => {
-    if (status === "ready" && online) void flushOutbox();
-  }, [flushOutbox, online, socketConnected, status]);
-
-  useEffect(() => {
-    if (status !== "ready" || !online) return;
-    const timer = window.setInterval(() => { void flushOutbox(); }, 5_000);
-    return () => window.clearInterval(timer);
-  }, [flushOutbox, online, status]);
-
-  const deleteMessage = useCallback(async (message: Message) => {
-    const generation = sessionGeneration.current;
-    const ownerId = ownerRef.current;
-    try {
-      await api.deleteMessage(message.id);
-      if (!sessionIsActive(generation, ownerId)) return;
-      const key = `${message.streamKind}:${message.streamId}`;
-      setMessagesByStream((current) => {
-        const next = (current[key] || []).map((item) => item.id === message.id ? { ...item, deletedAt: Date.now(), text: "", attachments: [] } : item);
-        void cacheMessages(key, next);
-        return { ...current, [key]: next };
-      });
-    } catch (error) { if (sessionIsActive(generation, ownerId)) announce(userMessage(error)); }
-  }, [announce, sessionIsActive]);
-
-  const reactToMessage = useCallback(async (message: Message, emoji: string) => {
-    const generation = sessionGeneration.current;
-    const ownerId = ownerRef.current;
-    const reacted = message.reactions.some((reaction) => reaction.emoji === emoji && reaction.reacted);
-    try {
-      const result = await api.react(message.id, emoji, reacted);
-      if (!sessionIsActive(generation, ownerId)) return;
-      const key = `${message.streamKind}:${message.streamId}`;
-      setMessagesByStream((current) => ({ ...current, [key]: mergeMessage(current[key] || [], result.message) }));
-    } catch (error) { if (sessionIsActive(generation, ownerId)) announce(userMessage(error)); }
-  }, [announce, sessionIsActive]);
-
-  const togglePin = useCallback(async (message: Message) => {
-    const generation = sessionGeneration.current;
-    const ownerId = ownerRef.current;
-    try {
-      const result = await api.pin(message.id, Boolean(message.pinnedAt));
-      if (!sessionIsActive(generation, ownerId)) return;
-      const key = `${message.streamKind}:${message.streamId}`;
-      setMessagesByStream((current) => ({ ...current, [key]: mergeMessage(current[key] || [], result.message) }));
-      announce(message.pinnedAt ? "Message unpinned." : "Message pinned.");
-    } catch (error) { if (sessionIsActive(generation, ownerId)) announce(userMessage(error)); }
-  }, [announce, sessionIsActive]);
+    setPinsOpen(false);
+    if (socket.connected) socket.emit("stream:join", { streamId: next.id }, () => undefined);
+  }, [store]);
 
   const updateSettings = useCallback(async (patch: Partial<AppSettings>) => {
     const session = sessionGeneration.current;
@@ -734,9 +451,15 @@ export function AppProvider({ children }: PropsWithChildren) {
     const generation = ++settingsGeneration.current;
     setBootstrap((current) => current ? { ...current, settings: { ...current.settings, ...patch } } : current);
     settingsQueue.current = settingsQueue.current.catch(() => undefined).then(async () => {
+      if (!sessionIsActive(session, ownerId)) return;
       try {
         const result = await api.settings.update(patch);
-        if (sessionIsActive(session, ownerId) && generation === settingsGeneration.current) setBootstrap((current) => current ? { ...current, settings: result.settings } : current);
+        if (sessionIsActive(session, ownerId) && generation === settingsGeneration.current) setBootstrap((current) => {
+          if (!current) return current;
+          const next = { ...current, settings: result.settings };
+          cacheBootstrap(next);
+          return next;
+        });
       } catch (error) {
         if (!sessionIsActive(session, ownerId)) return;
         announce(userMessage(error));
@@ -746,13 +469,56 @@ export function AppProvider({ children }: PropsWithChildren) {
     await settingsQueue.current;
   }, [announce, refreshBootstrap, sessionIsActive]);
 
+  const updateConversationPreferences = useCallback(async (id: Id, patch: ConversationPreferences) => {
+    const generation = sessionGeneration.current;
+    const ownerId = ownerRef.current;
+    const state = store.getState();
+    const previous = state.bootstrap?.conversations.find((item) => item.id === id);
+    if (!previous || previous.saved || state.pendingPreferences[id]) return;
+    if (!state.online || !state.verified) {
+      announce("Connect to change chat preferences.");
+      return;
+    }
+    store.setState({ pendingPreferences: { ...state.pendingPreferences, [id]: true } });
+    try {
+      const { conversation } = await api.updateConversationPreferences(id, patch);
+      if (!sessionIsActive(generation, ownerId)) return;
+      setBootstrap((current) => {
+        if (!current) return current;
+        const conversations = current.conversations.map((item) => {
+          if (item.id !== id) return item;
+          // A realtime summary can arrive before the response. Preserve its
+          // message metadata and any preference changed since this request began.
+          const pinned = (patch.pinned !== undefined || patch.archived === true) && item.pinned === previous.pinned ? conversation.pinned : item.pinned;
+          const archived = (patch.archived !== undefined || patch.pinned === true) && item.archived === previous.archived ? conversation.archived : item.archived;
+          const muted = patch.muted !== undefined && item.muted === previous.muted ? conversation.muted : item.muted;
+          return pinned === item.pinned && archived === item.archived && muted === item.muted ? item : { ...item, pinned, archived, muted };
+        });
+        const next = { ...current, conversations };
+        cacheBootstrap(next);
+        return next;
+      });
+    } catch (error) {
+      if (sessionIsActive(generation, ownerId)) announce(userMessage(error));
+    } finally {
+      if (sessionIsActive(generation, ownerId)) {
+        store.setState(({ pendingPreferences }) => ({ pendingPreferences: { ...pendingPreferences, [id]: false } }));
+      }
+    }
+  }, [announce, sessionIsActive, setBootstrap, store]);
+
   const updateProfile = useCallback(async (patch: Partial<Pick<UserSummary, "displayName" | "bio" | "statusText">>) => {
     const generation = sessionGeneration.current;
     const ownerId = ownerRef.current;
     try {
       const result = await api.profile(patch);
       if (!sessionIsActive(generation, ownerId)) return;
-      setBootstrap((current) => current ? { ...current, me: { ...current.me, ...result.me } } : current);
+      setBootstrap((current) => {
+        if (!current) return current;
+        const next = { ...current, me: { ...current.me, ...result.me } };
+        cacheBootstrap(next);
+        return next;
+      });
       announce("Profile saved.");
     } catch (error) { if (sessionIsActive(generation, ownerId)) announce(userMessage(error)); }
   }, [announce, sessionIsActive]);
@@ -765,7 +531,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       setCursors({});
       announce("Offline data cleared.");
     } catch (error) {
-      announce(`Offline data could not be cleared: ${userMessage(error)}`);
+      announce("Offline data could not be cleared: {error}", { error: userMessage(error) });
     }
   }, [announce]);
 
@@ -777,35 +543,14 @@ export function AppProvider({ children }: PropsWithChildren) {
     setBootstrap((current) => current ? { ...current, friends: current.friends.filter((item) => item.user.id !== userId) } : current);
   }, []);
 
-  const messages = selection ? messagesByStream[selectionKey(selection)] || EMPTY_MESSAGES : EMPTY_MESSAGES;
-  const hasOlderMessages = selection ? Boolean(cursors[selectionKey(selection)]) : false;
-
-  const value = useMemo<AppContextValue>(() => ({
-    status,
-    bootstrap,
-    me: bootstrap?.me || null,
-    selection,
-    view,
-    messages,
-    loadingMessages,
-    hasOlderMessages,
-    replyingTo,
-    editing,
-    drawerOpen,
-    infoOpen,
-    settingsOpen,
-    searchOpen,
-    pinsOpen,
-    online,
-    socketConnected,
-    toast,
-    authError,
+  const actions = useMemo<Actions>(() => ({
     login: (credentials) => authenticate("login", credentials),
     register: (credentials) => authenticate("register", credentials),
     logout,
     refreshBootstrap,
     selectStream,
-    showFriends: () => { setView("friends"); setDrawerOpen(false); },
+    showFriends: (tab = "all") => { store.setState({ view: "friends", friendsTab: tab, drawerOpen: false }); },
+    updateConversationPreferences,
     setDrawerOpen,
     setInfoOpen,
     setSettingsOpen,
@@ -814,7 +559,10 @@ export function AppProvider({ children }: PropsWithChildren) {
     setReplyingTo,
     setEditing,
     loadOlder,
+    findMessage,
     sendMessage,
+    sendSticker,
+    editLatestMessage,
     retryMessage,
     editMessage,
     deleteMessage,
@@ -825,29 +573,43 @@ export function AppProvider({ children }: PropsWithChildren) {
     replaceFriend,
     removeFriendEntry,
     announce,
+    dismissToast,
+    pauseToast,
+    resumeToast,
+    clearAuthError,
     clearOfflineCache,
   }), [
-    announce, authError, authenticate, bootstrap, deleteMessage, drawerOpen, editMessage, editing,
-    hasOlderMessages, infoOpen, loadOlder, loadingMessages, logout, messages, online, pinsOpen,
-    reactToMessage, refreshBootstrap, replyingTo, retryMessage, searchOpen, selectStream, selection, sendMessage,
-    settingsOpen, socketConnected, status, toast, togglePin, updateProfile, updateSettings, view,
-    replaceFriend, removeFriendEntry, clearOfflineCache,
+    announce, authenticate, clearAuthError, deleteMessage, dismissToast, editMessage, findMessage, loadOlder, logout, pauseToast, reactToMessage,
+    refreshBootstrap, resumeToast, retryMessage, selectStream, sendMessage, togglePin, updateProfile, updateSettings,
+    replaceFriend, removeFriendEntry, clearOfflineCache, sendSticker, editLatestMessage, updateConversationPreferences, store,
   ]);
 
-  const meId = bootstrap?.me.id ?? null;
-  const messageActions = useMemo<MessageActionsValue>(() => ({
-    meId, retryMessage, setReplyingTo, setEditing, reactToMessage, togglePin, deleteMessage, announce,
-  }), [meId, retryMessage, reactToMessage, togglePin, deleteMessage, announce]);
-  const typingUserIds = selection ? typingByStream[selection.id] || EMPTY_TYPING : EMPTY_TYPING;
-  return <AppContext.Provider value={value}>
-    <MessageActionsContext.Provider value={messageActions}>
-      <TypingContext.Provider value={typingUserIds}>{children}</TypingContext.Provider>
-    </MessageActionsContext.Provider>
-  </AppContext.Provider>;
+  return <AppStoreContext.Provider value={store}><AppActions.Provider value={actions}><LanguageContext.Provider value={bootstrap?.settings.language ?? "ru"}>{children}</LanguageContext.Provider></AppActions.Provider></AppStoreContext.Provider>;
 }
 
-export function useApp() {
-  const context = useContext(AppContext);
-  if (!context) throw new Error("useApp must be used inside AppProvider");
-  return context;
+function project(state: AppState): ProjectedState {
+  const { messagesByStream, cursors, readByStream, deletedByStream, attachmentUpdates, loadingByStream, typingByStream, hiddenMessages, pinsRevision, pendingPreferences, ...shell } = state;
+  const key = state.selection ? selectionKey(state.selection) : "";
+  return {
+    ...shell,
+    me: state.bootstrap?.me ?? null,
+    messages: messagesByStream[key] ?? EMPTY_MESSAGES,
+    loadingMessages: Boolean(loadingByStream[key]),
+    hasOlderMessages: Boolean(cursors[key]),
+  };
+}
+
+export function useAppActions() {
+  const actions = useContext(AppActions);
+  if (!actions) throw new Error("AppProvider is missing");
+  return actions;
+}
+
+export function useApp<K extends keyof AppContextValue = keyof AppContextValue>(...keys: K[]): Pick<AppContextValue, K> {
+  const actions = useContext(AppActions);
+  if (!actions) throw new Error("AppProvider is missing");
+  return useAppState(useShallow((state) => {
+    const value = { ...project(state), ...actions };
+    return (keys.length ? Object.fromEntries(keys.map((key) => [key, value[key]])) : value) as Pick<AppContextValue, K>;
+  }));
 }

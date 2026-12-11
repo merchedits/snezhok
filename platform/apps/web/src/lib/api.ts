@@ -4,18 +4,27 @@ import type {
   Attachment,
   BootstrapPayload,
   CursorPage,
+  ConversationSummary,
   FriendEntry,
   Id,
   Message,
   MessageKind,
+  PrivacySettings,
   SessionDevice,
   UploadQuality,
   UserSummary,
+  UserProfile,
 } from "@snezhok/contracts";
 
-const explicitBase = import.meta.env.VITE_API_BASE?.replace(/\/$/, "");
-const appBase = import.meta.env.BASE_URL.replace(/\/$/, "");
-export const API_BASE = explicitBase || `${appBase}/api/v1`;
+import { conversationEnvelopeSchema, idSchema, messageContextSchema, messageEnvelopeSchema, messagesEnvelopeSchema, privacyEnvelopeSchema, searchEnvelopeSchema, usersEnvelopeSchema } from "@snezhok/contracts";
+import { desktop } from "./desktopBridge.js";
+import { API_BASE, clearDesktopTokens, desktopFetch, getApiBase, getDesktopAccessToken, getDesktopOrigin, getDesktopRefreshToken, hydrateDesktopTransport, normalizeResourceUrls, persistDesktopTokens, runDesktopAuth, setDesktopOrigin } from "./desktopTransport.js";
+import { uploadChunkedFile, type UploadInput } from "./apiUpload.js";
+
+export { API_BASE, getApiBase, getDesktopAccessToken, getDesktopOrigin, hydrateDesktopTransport, setDesktopOrigin };
+export type { UploadInput };
+export type ConversationPreferences = Partial<Pick<ConversationSummary, "pinned" | "archived" | "muted">>;
+export type DeleteScope = "me" | "everyone";
 
 export class RequestError extends Error {
   readonly status: number;
@@ -49,6 +58,9 @@ function terminalAuthFailure(): void {
 }
 
 async function fetchBounded(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  if (desktop.isDesktop()) {
+    return desktopFetch(url, init, timeoutMs);
+  }
   const controller = new AbortController();
   const onAbort = () => controller.abort(init.signal?.reason);
   if (init.signal) {
@@ -67,14 +79,23 @@ async function fetchBounded(url: string, init: RequestInit, timeoutMs: number): 
 function refreshSession(): Promise<boolean> {
   if (refreshInFlight) return refreshInFlight;
   const generation = authGeneration;
-  refreshInFlight = fetchBounded(`${API_BASE}/auth/refresh`, {
+  const isNativeDesktop = desktop.isDesktop();
+  const refreshToken = getDesktopRefreshToken();
+  const refreshBody = isNativeDesktop && refreshToken ? JSON.stringify({ refreshToken }) : "{}";
+  refreshInFlight = fetchBounded(`${getApiBase()}/auth/refresh`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "Accept": "application/json" },
     credentials: "include",
-    body: "{}",
+    body: refreshBody,
     signal: sessionController.signal,
   }, REQUEST_TIMEOUT_MS)
-    .then((response) => generation === authGeneration && response.ok)
+    .then(async (response) => {
+      if (generation !== authGeneration || !response.ok) return false;
+      if (isNativeDesktop) {
+        await persistDesktopTokens(await response.json().catch(() => null) as AuthResponse | null);
+      }
+      return true;
+    })
     .catch(() => false)
     .finally(() => {
       if (generation === authGeneration) refreshInFlight = null;
@@ -89,6 +110,10 @@ async function request<T>(path: string, init: RequestInit = {}, refreshed = fals
     headers.set("Content-Type", "application/json");
   }
   headers.set("Accept", "application/json");
+  const desktopToken = getDesktopAccessToken();
+  if (desktopToken && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${desktopToken}`);
+  }
 
   const requestInit: RequestInit = {
     ...init,
@@ -100,10 +125,16 @@ async function request<T>(path: string, init: RequestInit = {}, refreshed = fals
         : sessionController.signal,
     } : {}),
   };
-  const response = await fetchBounded(`${API_BASE}${path}`, requestInit, path.includes("/uploads/") ? UPLOAD_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
+  const response = await fetchBounded(`${getApiBase()}${path}`, requestInit, path.includes("/uploads/") ? UPLOAD_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
   if (sessionBound && generation !== authGeneration) throw new DOMException("Authentication session changed", "AbortError");
 
-  const refreshEligible = !["/auth/login", "/auth/register", "/auth/refresh", "/auth/logout"].includes(path);
+  const isPasswordConfirm = (path === "/users/me" && (init.method || "GET").toUpperCase() === "DELETE")
+    || path === "/auth/change-password" || path === "/auth/recovery-codes/regenerate";
+  let refreshEligible = !["/auth/login", "/auth/register", "/auth/refresh", "/auth/logout", "/auth/password-reset/request", "/auth/password-reset/confirm"].includes(path);
+  if (response.status === 401 && isPasswordConfirm) {
+    const peek = await response.clone().json().catch(() => null) as Partial<ApiError> | null;
+    if (peek?.code === "INVALID_PASSWORD") refreshEligible = false;
+  }
   if (response.status === 401 && !refreshed && refreshEligible) {
     if (await refreshSession()) {
       if (generation !== authGeneration) throw new DOMException("Authentication session changed", "AbortError");
@@ -119,21 +150,12 @@ async function request<T>(path: string, init: RequestInit = {}, refreshed = fals
     throw new RequestError(response.status, payload);
   }
 
-  if (response.status === 204) return undefined as T;
+  if (response.status === 204) {
+    await response.arrayBuffer().catch(() => undefined);
+    return undefined as T;
+  }
   const payload = await response.json() as T;
   return normalizeResourceUrls(payload);
-}
-
-function normalizeResourceUrls<T>(value: T): T {
-  if (typeof value === "string") {
-    if (value.startsWith("/api/") && appBase) return `${appBase}${value}` as T;
-    return value;
-  }
-  if (Array.isArray(value)) return value.map((item) => normalizeResourceUrls(item)) as T;
-  if (value && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, normalizeResourceUrls(item)])) as T;
-  }
-  return value;
 }
 
 const json = (value: unknown) => JSON.stringify(value);
@@ -151,20 +173,10 @@ export interface MessageSearchResult {
   files: Attachment[];
 }
 
-export interface UploadInput {
-  file: File;
-  kind: Attachment["kind"];
-  quality: UploadQuality;
-  stripLocation: boolean;
-  purpose?: "standard" | "voice" | "video-note";
-  onProgress?: (progress: number) => void;
-  signal?: AbortSignal;
-}
-
 export interface LiveKitCredentials {
   url: string;
   token: string;
-  roomId: Id;
+  canEnd: boolean;
   callId: Id;
   roomName: string;
 }
@@ -179,35 +191,58 @@ interface AuthResponse {
 export const api = {
   login(input: AuthCredentials) {
     resetSessionBoundary();
-    return request<AuthResponse>("/auth/login", {
-      method: "POST",
-      body: json({
-        username: input.username,
-        password: input.password,
-        deviceName: navigator.userAgentData?.platform || navigator.platform || "Web browser",
-        platform: "web",
-      }),
-    });
+    const deviceName = desktop.isDesktop() ? "Snezhok for Windows" : (navigator.userAgentData?.platform || navigator.platform || "Web browser");
+    return runDesktopAuth(
+      (platform) => request<AuthResponse>("/auth/login", { method: "POST", body: json({ username: input.username, password: input.password, deviceName, platform }) }),
+      (err) => err instanceof RequestError && err.status === 400,
+    );
   },
 
   register(input: AuthCredentials) {
     resetSessionBoundary();
-    return request<AuthResponse>("/auth/register", {
+    const deviceName = desktop.isDesktop() ? "Snezhok for Windows" : (navigator.userAgentData?.platform || navigator.platform || "Web browser");
+    return runDesktopAuth(
+      (platform) => request<AuthResponse>("/auth/register", { method: "POST", body: json({ username: input.username, password: input.password, email: input.email, deviceName, platform }) }),
+      (err) => err instanceof RequestError && err.status === 400,
+    );
+  },
+
+  requestPasswordReset(identifier: string) {
+    return request<{ delivery: "email" | "recovery"; expiresInMinutes?: number; hint?: string | null }>("/auth/password-reset/request", {
       method: "POST",
-      body: json({
-        username: input.username,
-        password: input.password,
-        email: input.email,
-        deviceName: navigator.userAgentData?.platform || navigator.platform || "Web browser",
-        platform: "web",
-      }),
+      body: json({ identifier: identifier.trim() }),
+    }, false, false);
+  },
+
+  confirmPasswordReset(input: { identifier: string; code: string; newPassword: string }) {
+    return request<{ success: boolean }>("/auth/password-reset/confirm", {
+      method: "POST",
+      body: json({ identifier: input.identifier.trim(), code: input.code.trim(), newPassword: input.newPassword }),
+    }, false, false);
+  },
+
+  changePassword(input: { currentPassword: string; newPassword: string }) {
+    return request<{ success: boolean }>("/auth/change-password", {
+      method: "POST",
+      body: json(input),
+    });
+  },
+
+  regenerateRecoveryCodes(password: string) {
+    return request<{ codes: string[] }>("/auth/recovery-codes/regenerate", {
+      method: "POST",
+      body: json({ password }),
     });
   },
 
   me: () => request<{ user: UserSummary }>("/auth/me"),
-  logout: () => {
+  async logout(accountId?: string) {
     resetSessionBoundary();
-    return request<void>("/auth/logout", { method: "POST" }, false, false);
+    const tokenForLogout = await clearDesktopTokens(accountId);
+    return request<void>("/auth/logout", {
+      method: "POST",
+      ...(tokenForLogout ? { headers: { Authorization: `Bearer ${tokenForLogout}` } } : {}),
+    }, false, false);
   },
   bootstrap: () => request<BootstrapPayload>("/bootstrap"),
 
@@ -243,8 +278,33 @@ export const api = {
     });
   },
 
-  deleteMessage(messageId: Id) {
-    return request<void>(`/messages/${encodeURIComponent(messageId)}`, { method: "DELETE" });
+  async deleteMessage(messageId: Id, scope: DeleteScope) {
+    const path = `/messages/${encodeURIComponent(messageId)}?scope=${scope}`;
+    if (scope === "me") {
+      const result = await request<{ hidden: { id: Id; streamId: Id } }>(path, { method: "DELETE" });
+      if (result?.hidden?.id !== messageId || !idSchema.safeParse(result.hidden.streamId).success) throw new Error("Invalid hidden message response");
+      return result;
+    }
+    const result = await request<{ message: Message }>(path, { method: "DELETE" });
+    messageEnvelopeSchema.parse(result);
+    return result;
+  },
+
+  messageContext(messageId: Id, limit = 1) {
+    return request<{ items: Message[] }>(`/messages/${encodeURIComponent(messageId)}/context?limit=${limit}`).then((result) => {
+      messageContextSchema.parse(result);
+      return result;
+    });
+  },
+
+  updateConversationPreferences(conversationId: Id, patch: ConversationPreferences) {
+    return request<{ conversation: ConversationSummary }>(`/conversations/${encodeURIComponent(conversationId)}/preferences`, {
+      method: "PATCH",
+      body: json(patch),
+    }).then((result) => {
+      conversationEnvelopeSchema.parse(result);
+      return result;
+    });
   },
 
   react(messageId: Id, emoji: string, reacted: boolean) {
@@ -269,20 +329,38 @@ export const api = {
     });
   },
 
-  search(query: string, options: { streamId?: Id; scope?: "all" | "messages" | "media" | "files" | "links" } = {}) {
+  searchUsers(query: string, signal?: AbortSignal) {
+    const params = new URLSearchParams({ q: query.trim().replace(/^@/, "").slice(0, 64) });
+    return request<{ users: UserSummary[] }>(`/users/search?${params}`, signal ? { signal } : {}).then((result) => {
+      usersEnvelopeSchema.parse(result);
+      return result;
+    });
+  },
+
+  privacy: {
+    get: (signal?: AbortSignal) => request<{ privacy: PrivacySettings }>("/users/me/privacy", signal ? { signal } : {}).then((result) => privacyEnvelopeSchema.parse(result)),
+    update: (patch: Partial<PrivacySettings>) => request<{ privacy: PrivacySettings }>("/users/me/privacy", {
+      method: "PATCH",
+      body: json(patch),
+    }).then((result) => privacyEnvelopeSchema.parse(result)),
+  },
+
+  search(query: string, options: { streamId?: Id; scope?: "all" | "messages" | "media" | "files" | "links"; signal?: AbortSignal } = {}) {
     const params = new URLSearchParams({ q: query });
     if (options.streamId) params.set("streamId", options.streamId);
     if (options.scope) params.set("scope", options.scope);
-    return request<{ users: UserSummary[]; messages: Message[]; files: Attachment[] }>(`/search?${params}`).then((result) => ({
-      people: result.users,
-      messages: result.messages,
-      files: result.files,
-    }));
+    return request<{ users: UserSummary[]; messages: Message[]; files: Attachment[] }>(`/search?${params}`, options.signal ? { signal: options.signal } : {}).then((result) => {
+      searchEnvelopeSchema.parse(result);
+      return { people: result.users, messages: result.messages, files: result.files };
+    });
   },
 
   pinned(streamKind: "conversation" | "channel", streamId: Id) {
     void streamKind;
-    return request<{ messages: Message[] }>(`${streamPath(streamId)}/pins`);
+    return request<{ messages: Message[] }>(`${streamPath(streamId)}/pins`).then((result) => {
+      messagesEnvelopeSchema.parse(result);
+      return result;
+    });
   },
 
   createConversation(participantIds: Id[], title?: string) {
@@ -341,6 +419,7 @@ export const api = {
       return request<{ settings: AppSettings }>("/settings", { method: "PATCH", body: json(patch) });
     },
     sessions: () => request<{ sessions: SessionDevice[] }>("/auth/sessions"),
+    revokeOtherSessions: () => request<{ revoked: number }>("/auth/sessions/revoke-others", { method: "POST" }),
     revokeSession: (sessionId: Id) => request<void>(`/auth/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" }),
   },
 
@@ -348,8 +427,12 @@ export const api = {
     return request<{ user: UserSummary }>("/users/me", { method: "PATCH", body: json(patch) }).then((result) => ({ me: result.user }));
   },
 
-  deleteAccount(password: string) {
-    return request<void>("/users/me", { method: "DELETE", body: json({ password }) });
+  addProfilePhoto(attachmentId: Id) {
+    return request<{ profile: UserProfile }>("/users/me/profile-photos", { method: "POST", body: json({ attachmentId }) });
+  },
+
+  deleteAccount(input: { password: string; confirmation: "DELETE" }) {
+    return request<{ success: boolean }>("/users/me", { method: "DELETE", body: json(input) });
   },
 
   serverMembers(serverId: Id) {
@@ -360,43 +443,24 @@ export const api = {
     return request<void>(`/servers/${encodeURIComponent(serverId)}/members/${encodeURIComponent(userId)}`, { method: "DELETE" });
   },
 
-  async upload({ file, kind, quality, stripLocation, purpose = "standard", onProgress, signal }: UploadInput): Promise<Attachment> {
-    const initialized = await request<{ uploadId: Id; upload: { id: Id; offset: number; chunkBytes: number; expiresAt: number } }>("/uploads/init", {
-      method: "POST",
-      body: json({ filename: file.name, mimeType: file.type || "application/octet-stream", bytes: file.size, kind, quality, stripLocation, purpose }),
-      ...(signal ? { signal } : {}),
+  upload(input: UploadInput): Promise<Attachment> {
+    return uploadChunkedFile(input, {
+      request,
+      fetchBounded,
+      isHttpStatus: (err) => (err instanceof RequestError ? err.status : null),
+      timeoutMs: REQUEST_TIMEOUT_MS,
     });
-    const chunkSize = Math.max(initialized.upload.chunkBytes, 1);
-    const chunks = Math.max(1, Math.ceil(file.size / chunkSize));
-
-    for (let index = 0; index < chunks; index += 1) {
-      const start = index * chunkSize;
-      const end = Math.min(file.size, start + chunkSize);
-      await request<void>(`/uploads/${encodeURIComponent(initialized.uploadId)}/chunk`, {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/offset+octet-stream",
-          "upload-offset": String(start),
-        },
-        body: file.slice(start, end),
-        ...(signal ? { signal } : {}),
-      });
-      onProgress?.(Math.round(((index + 1) / chunks) * 100));
-    }
-
-    const completed = await request<{ attachment: Attachment }>(`/uploads/${encodeURIComponent(initialized.uploadId)}/complete`, {
-      method: "POST",
-      body: json({}),
-      ...(signal ? { signal } : {}),
-    });
-    return completed.attachment;
   },
 
-  callToken(roomId: Id, options: { video: boolean }) {
-    return request<Omit<LiveKitCredentials, "roomId">>("/calls/token", {
+  callToken(streamId: Id, { expectedCallId }: { video: boolean; expectedCallId?: Id }) {
+    return request<LiveKitCredentials>("/calls/token", {
       method: "POST",
-      body: json({ roomId, streamId: roomId, video: options.video }),
-    }).then((result) => ({ ...result, roomId }));
+      body: json({ streamId, expectedCallId }),
+    });
+  },
+
+  declineCall(callId: Id) {
+    return request<{ accepted: boolean }>(`/calls/${encodeURIComponent(callId)}/decline`, { method: "POST" });
   },
 
   leaveCall(callId: Id) {
@@ -405,6 +469,21 @@ export const api = {
 
   endCall(callId: Id) {
     return request<void>(`/calls/${encodeURIComponent(callId)}/end`, { method: "POST" });
+  },
+
+  vapidKey() {
+    return request<{ publicKey: string | null; enabled: boolean }>("/notifications/vapid-key");
+  },
+
+  registerPushDevice(input: {
+    token: string;
+    installationId: string;
+    appVersion: string;
+    platform: "web" | "windows" | "android";
+    provider: "expo" | "fcm" | "webpush" | "rustore";
+    webPushSubscription?: { endpoint: string; keys: { p256dh: string; auth: string } };
+  }) {
+    return request<{ registered: boolean }>("/notifications/devices", { method: "POST", body: json(input) });
   },
 };
 

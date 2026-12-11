@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { config } from "../../config.js";
 import { pool } from "../../db/pool.js";
 import { newId } from "../../lib/ids.js";
 import { conflict } from "../../lib/errors.js";
@@ -8,10 +9,19 @@ import { resolveStreamAccess } from "../streams/access.js";
 import { requireServerPermission } from "../servers/permissions.js";
 
 const deviceSchema = z.object({
-  token: z.string().regex(/^(ExponentPushToken|ExpoPushToken)\[[A-Za-z0-9_-]+\]$/),
+  token: z.string().min(16).max(4096),
   installationId: z.string().min(8).max(128),
   appVersion: z.string().min(1).max(32),
-  platform: z.literal("android"),
+  platform: z.enum(["android", "web", "windows", "ios"]).default("android"),
+  provider: z.enum(["expo", "fcm", "webpush", "rustore"]).default("expo"),
+  webPushSubscription: z.object({
+    endpoint: z.string().url().max(2048),
+    keys: z.object({ p256dh: z.string().min(16).max(512), auth: z.string().min(8).max(256) }),
+  }).optional(),
+}).superRefine((value, ctx) => {
+  if (value.provider === "expo" && !/^(ExponentPushToken|ExpoPushToken)\[[A-Za-z0-9_-]+\]$/.test(value.token)) {
+    ctx.addIssue({ code: "custom", path: ["token"], message: "Invalid Expo push token format" });
+  }
 });
 const streamParams = z.object({ streamId: z.string().uuid() });
 const serverParams = z.object({ serverId: z.string().uuid() });
@@ -30,13 +40,21 @@ const streamPolicySchema = z.object({
 const serverPolicySchema = z.object(policyFields);
 
 export async function notificationRoutes(app: FastifyInstance) {
+  app.get("/notifications/vapid-key", { preHandler: requireAuth }, async () => ({
+    publicKey: config.VAPID_PUBLIC_KEY ?? null,
+    enabled: Boolean(config.VAPID_PUBLIC_KEY && config.VAPID_PRIVATE_KEY),
+  }));
+
   app.post("/notifications/devices", { preHandler: requireAuth }, async (request) => {
     const input = deviceSchema.parse(request.body);
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
       await client.query("DELETE FROM push_devices WHERE expo_push_token=$1 OR (user_id=$2 AND installation_id=$3)", [input.token, request.auth.id, input.installationId]);
-      await client.query("INSERT INTO push_devices(id,user_id,expo_push_token,platform,installation_id,app_version) VALUES ($1,$2,$3,$4,$5,$6)", [newId(), request.auth.id, input.token, input.platform, input.installationId, input.appVersion]);
+      await client.query(
+        "INSERT INTO push_devices(id,user_id,expo_push_token,platform,provider,web_push_subscription,installation_id,app_version) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+        [newId(), request.auth.id, input.token, input.platform, input.provider, input.webPushSubscription ? JSON.stringify(input.webPushSubscription) : null, input.installationId, input.appVersion],
+      );
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
@@ -44,7 +62,7 @@ export async function notificationRoutes(app: FastifyInstance) {
     } finally {
       client.release();
     }
-    return { registered: true };
+    return { registered: true, provider: input.provider };
   });
 
   app.delete("/notifications/devices/:installationId", { preHandler: requireAuth }, async (request, reply) => {

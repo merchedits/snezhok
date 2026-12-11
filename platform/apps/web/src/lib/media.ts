@@ -10,27 +10,35 @@ export function attachmentKind(file: File): Attachment["kind"] {
 export async function prepareMedia(file: File, quality: UploadQuality): Promise<File> {
   if (!file.type.startsWith("image/") || quality === "original" || file.type === "image/gif") return file;
 
-  const bitmap = await createImageBitmap(file);
-  const limits: Record<Exclude<UploadQuality, "original">, { edge: number; quality: number }> = {
-    "data-saver": { edge: 1280, quality: 0.68 },
-    auto: { edge: 1920, quality: 0.82 },
-    high: { edge: 3840, quality: 0.9 },
-  };
-  const profile = limits[quality];
-  const scale = Math.min(1, profile.edge / Math.max(bitmap.width, bitmap.height));
-  const width = Math.max(1, Math.round(bitmap.width * scale));
-  const height = Math.max(1, Math.round(bitmap.height * scale));
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const context = canvas.getContext("2d", { alpha: false });
-  if (!context) return file;
-  context.drawImage(bitmap, 0, 0, width, height);
-  bitmap.close();
-  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/webp", profile.quality));
-  if (!blob || blob.size >= file.size) return file;
-  const basename = file.name.replace(/\.[^.]+$/, "");
-  return new File([blob], `${basename}.webp`, { type: "image/webp", lastModified: file.lastModified });
+  try {
+    const bitmap = await createImageBitmap(file);
+    try {
+      const limits: Record<Exclude<UploadQuality, "original">, { edge: number; quality: number }> = {
+        "data-saver": { edge: 1280, quality: 0.68 },
+        auto: { edge: 1920, quality: 0.82 },
+        high: { edge: 3840, quality: 0.9 },
+      };
+      const profile = limits[quality];
+      const scale = Math.min(1, profile.edge / Math.max(bitmap.width, bitmap.height));
+      const width = Math.max(1, Math.round(bitmap.width * scale));
+      const height = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      // Keep alpha channel intact so transparent PNG/WebP images never flatten to black.
+      const context = canvas.getContext("2d", { alpha: true });
+      if (!context) return file;
+      context.drawImage(bitmap, 0, 0, width, height);
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/webp", profile.quality));
+      if (!blob || blob.size >= file.size) return file;
+      const basename = file.name.replace(/\.[^.]+$/, "");
+      return new File([blob], `${basename}.webp`, { type: "image/webp", lastModified: file.lastModified });
+    } finally {
+      bitmap.close();
+    }
+  } catch {
+    return file;
+  }
 }
 
 export function formatBytes(bytes: number): string {

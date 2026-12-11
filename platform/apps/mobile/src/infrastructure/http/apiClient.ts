@@ -91,6 +91,36 @@ class ApiClient {
     }, authResponseSchema);
   }
 
+  requestPasswordReset(identifier: string): Promise<{ delivery: "email" | "recovery"; expiresInMinutes?: number; hint?: string | null }> {
+    return this.request("/auth/password-reset/request", {
+      method: "POST",
+      authenticated: false,
+      body: { identifier: identifier.trim() },
+    }, { parse: (input) => input });
+  }
+
+  confirmPasswordReset(input: { identifier: string; code: string; newPassword: string }): Promise<{ success: boolean }> {
+    return this.request("/auth/password-reset/confirm", {
+      method: "POST",
+      authenticated: false,
+      body: { identifier: input.identifier.trim(), code: input.code.trim(), newPassword: input.newPassword },
+    }, { parse: (input) => input });
+  }
+
+  changePassword(input: { currentPassword: string; newPassword: string }): Promise<{ success: boolean }> {
+    return this.request("/auth/change-password", {
+      method: "POST",
+      body: input,
+    }, { parse: (value) => value });
+  }
+
+  regenerateRecoveryCodes(password: string): Promise<{ codes: string[] }> {
+    return this.request("/auth/recovery-codes/regenerate", {
+      method: "POST",
+      body: { password },
+    }, { parse: (value) => value });
+  }
+
   bootstrap(): Promise<BootstrapPayload> {
     return this.request<BootstrapPayload>("/bootstrap", {}, bootstrapPayloadSchema);
   }

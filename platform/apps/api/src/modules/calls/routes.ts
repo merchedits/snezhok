@@ -22,6 +22,7 @@ import { recordCallHistoryMessage } from "./callHistory.js";
 
 const tokenSchema = z.object({ streamId: z.string().uuid(), expectedCallId: z.string().uuid().optional() });
 const callParams = z.object({ id: z.string().uuid() });
+const muteBodySchema = z.object({ userId: z.string().uuid(), muted: z.boolean().default(true) });
 const webhookReceiver = new WebhookReceiver(config.LIVEKIT_API_KEY, config.LIVEKIT_API_SECRET);
 
 export async function callRoutes(app: FastifyInstance) {
@@ -92,7 +93,7 @@ export async function callRoutes(app: FastifyInstance) {
     if (result.event) publishStoredEvent(result.event);
     const publishSources = allowedPublishSources(result.access);
     const token = new AccessToken(config.LIVEKIT_API_KEY, config.LIVEKIT_API_SECRET, { identity: request.auth.id, name: request.auth.displayName, ttl: "5m" });
-    token.addGrant({ roomJoin: true, room: call.livekit_room, canPublish: publishSources.length > 0, canPublishSources: publishSources, canSubscribe: true, canPublishData: false });
+    token.addGrant({ roomJoin: true, room: call.livekit_room, canPublish: publishSources.length > 0, canPublishSources: publishSources, canSubscribe: true, canPublishData: true });
     return { callId: call.id, roomName: call.livekit_room, url: config.LIVEKIT_URL, token: await token.toJwt(), canEnd: canEndCallWithAccess(request.auth.id, call.started_by, result.access) };
   });
 
@@ -161,6 +162,25 @@ export async function callRoutes(app: FastifyInstance) {
     if (result) requestCallMediaDrain(app.log);
     incrementMetric(result ? "calls.declined.direct" : "calls.declined.group_or_stale");
     return { accepted: true };
+  });
+
+  app.post("/calls/:id/mute", { preHandler: requireAuth }, async (request) => {
+    const { id } = callParams.parse(request.params);
+    const { userId, muted } = muteBodySchema.parse(request.body);
+    const call = (await pool.query<{ stream_id: string; livekit_room: string; started_by: string; ended_at: Date | null }>(
+      "SELECT stream_id,livekit_room,started_by,ended_at FROM call_sessions WHERE id=$1",
+      [id],
+    )).rows[0];
+    if (!call || call.ended_at) throw notFound("Active call not found");
+    const access = await resolveStreamAccess(request.auth.id, call.stream_id);
+    if (!canEndCallWithAccess(request.auth.id, call.started_by, access)) {
+      throw forbidden("Only a call moderator can mute participants");
+    }
+    const mediaPlane = getCallMediaPlane();
+    if (mediaPlane.muteParticipant) {
+      await mediaPlane.muteParticipant(call.livekit_room, userId, muted);
+    }
+    return { success: true, userId, muted };
   });
 
   app.post("/livekit/webhook", async (request) => {

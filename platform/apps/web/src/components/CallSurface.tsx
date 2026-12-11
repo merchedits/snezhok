@@ -1,80 +1,236 @@
-import { useEffect, useRef, useState } from "react";
-import { Camera, CameraOff, ChevronDown, Mic, MicOff, MonitorUp, MoreHorizontal, PhoneOff, Settings2, Volume2 } from "lucide-react";
-import type { Participant } from "livekit-client";
+import { useT } from "../lib/i18n.js";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  Camera, CameraOff, ChevronDown, HeadphoneOff, Headphones, Maximize2, Mic, MicOff,
+  MonitorUp, MoreHorizontal, PhoneOff, Settings2, Signal, Volume2, VolumeX,
+} from "lucide-react";
+import type { Participant, TrackPublication } from "livekit-client";
+import { EMPTY_CALL_TELEMETRY, sampleCallStats, type CallTelemetry } from "../lib/callQuality.js";
 import { useApp } from "../state/AppContext.js";
 import { useCall } from "../state/CallContext.js";
-import { Avatar, IconButton } from "./ui.js";
+import { useAppState } from "../state/store.js";
+import { useDismissPopover } from "./useDismissPopover.js";
+import { CallAudio } from "./CallAudio.js";
+import { CallDuration } from "./CallDuration.js";
+import { CallDevices } from "./CallDevices.js";
+import { Avatar } from "./ui.js";
 
 export function CallSurface() {
-  const app = useApp();
+  const t = useT();
+  const app = useApp("setSettingsOpen");
   const call = useCall();
-  const [moreOpen, setMoreOpen] = useState(false);
+  const direct = useAppState((state) => state.bootstrap?.conversations.some((item) => item.id === call.roomId && item.kind === "direct"));
+  const [panel, setPanel] = useState<"devices" | "quality" | "hang-up" | "stats" | null>(null);
   const [resolution, setResolution] = useState("1080");
-  const [frameRate, setFrameRate] = useState("30");
-  const [optimize, setOptimize] = useState("motion");
-  if (!call.surfaceOpen || !call.roomId) return null;
+  const [frameRate, setFrameRate] = useState("60");
+  const [optimize, setOptimize] = useState<"motion" | "text">("motion");
+  const [shareAudio, setShareAudio] = useState(true);
+  const [audioBlocked, setAudioBlocked] = useState(false);
+  const [telemetry, setTelemetry] = useState<CallTelemetry>(EMPTY_CALL_TELEMETRY);
+  const surfaceRef = useRef<HTMLElement>(null);
+  const panelAnchor = useRef<HTMLDivElement>(null);
+  const closePanel = useCallback(() => setPanel(null), []);
+  const togglePanel = (next: NonNullable<typeof panel>) => setPanel((current) => current === next ? null : next);
+  useDismissPopover(panelAnchor, panel !== null, closePanel);
+  useEffect(closePanel, [closePanel, call.roomId, call.surfaceOpen]);
+
+  useEffect(() => {
+    const room = call.room;
+    if (!room) { setAudioBlocked(false); setTelemetry(EMPTY_CALL_TELEMETRY); return; }
+    const check = () => setAudioBlocked(!room.canPlaybackAudio);
+    check();
+    room.on("audioPlaybackChanged" as import("livekit-client").RoomEvent.AudioPlaybackStatusChanged, check);
+    const poll = window.setInterval(() => {
+      if (call.surfaceOpen) void sampleCallStats(room).then(setTelemetry);
+    }, 3_000);
+    return () => {
+      window.clearInterval(poll);
+      room.off("audioPlaybackChanged" as import("livekit-client").RoomEvent.AudioPlaybackStatusChanged, check);
+    };
+  }, [call.room, call.surfaceOpen]);
+
+  const audio = (
+    <CallAudio
+      participants={call.participants}
+      localIdentity={call.room?.localParticipant.identity}
+      deafened={call.deafened}
+      volumes={call.participantVolumes}
+      localMutedIds={call.localMutedIds}
+    />
+  );
+  if (!call.surfaceOpen || !call.roomId) return <>{audio}{null}</>;
+
+  // Separate active screen shares onto a stage so presenter's camera stays visible!
+  const screenTiles = call.participants.flatMap((participant) => {
+    const pub = Array.from(participant.trackPublications.values())
+      .find((p) => !p.isMuted && p.track?.kind === "video" && p.source === "screen_share");
+    return pub ? [{ participant, publication: pub }] : [];
+  });
 
   return (
-    <section className="call-surface" aria-label={`Call in ${call.title}`}>
-      <header className="call-header">
-        <div><strong>{call.title}</strong><small>{call.status === "connected" ? `${call.participants.length} connected` : call.status === "failed" ? call.error || "Connection failed." : `${call.status}...`}</small></div>
-        <button className="button button-secondary" onClick={() => call.setSurfaceOpen(false)}><ChevronDown /> Return to chat</button>
-      </header>
-      <div className={`participant-grid participant-count-${Math.min(call.participants.length, 6)}`}>
-        {call.participants.map((participant) => <ParticipantTile key={participant.identity} participant={participant} active={call.activeSpeakerIds.has(participant.identity)} localIdentity={call.room?.localParticipant.identity || ""} />)}
-        {call.participants.length === 0 && <p>Connecting...</p>}
-      </div>
-      {call.status === "reconnecting" && <div className="call-state-banner">Reconnecting...</div>}
-      {call.status === "failed" && <div className="call-state-banner is-error"><span>{call.error || "Call connection failed."}</span><button className="button button-secondary" onClick={() => void call.join(call.roomId!, call.title)}>Retry</button></div>}
-      <div className="call-controls" aria-label="Call controls">
-        <CallControl label={call.muted ? "Unmute" : "Mute"} active={call.muted} onClick={() => void call.toggleMute()} icon={call.muted ? <MicOff /> : <Mic />} />
-        <CallControl label={call.cameraEnabled ? "Stop camera" : "Camera"} active={!call.cameraEnabled} onClick={() => void call.toggleCamera()} icon={call.cameraEnabled ? <Camera /> : <CameraOff />} />
-        <CallControl label={call.screenSharing ? "Stop sharing" : "Share"} active={call.screenSharing} onClick={() => {
-          const height = Number(resolution);
-          void call.toggleScreenShare({ width: Math.round(height * 16 / 9), height, frameRate: Number(frameRate), contentHint: optimize === "text" ? "text" : "motion" });
-        }} icon={<MonitorUp />} />
-        <CallControl label="Audio route" onClick={() => app.setSettingsOpen(true)} icon={<Volume2 />} />
-        <div className="call-more-anchor"><CallControl label="More" active={moreOpen} onClick={() => setMoreOpen(!moreOpen)} icon={<MoreHorizontal />} />{moreOpen && <div className="call-quality-menu"><strong>Screen share</strong><label>Resolution<select value={resolution} onChange={(event) => setResolution(event.target.value)}><option value="720">720p</option><option value="1080">1080p</option><option value="1440">1440p</option></select></label><label>Frame rate<select value={frameRate} onChange={(event) => setFrameRate(event.target.value)}><option value="15">15 fps</option><option value="30">30 fps</option><option value="60">60 fps</option></select></label><label>Optimize for<select value={optimize} onChange={(event) => setOptimize(event.target.value)}><option value="motion">Motion</option><option value="text">Text</option></select></label><button onClick={() => app.setSettingsOpen(true)}><Settings2 /> Voice settings</button></div>}</div>
-        <CallControl label="Leave" danger onClick={() => { void call.leave(); }} icon={<PhoneOff />} />
-      </div>
-    </section>
+    <>
+      {audio}
+      <section ref={surfaceRef} className={`call-surface ${screenTiles.length ? "has-stage" : ""}`} aria-label={t("Call in {title}", { title: call.title })}>
+        <header className="call-header">
+          <div>
+            <strong>{call.title}</strong>
+            <small>
+              {call.connectedAt !== null && <CallDuration connectedAt={call.connectedAt} />}
+              {call.status === "connected" ? t("{count} connected", { count: call.participants.length })
+                : call.status === "failed" ? t(call.error ?? "Connection failed.") : t(call.status)}
+              {telemetry.rttMs !== null && <span className={`call-ping is-${telemetry.quality}`}> · {telemetry.rttMs} ms</span>}
+            </small>
+          </div>
+          <div className="call-header-actions">
+            <button type="button" className="button button-secondary" onClick={() => togglePanel("stats")} aria-label={t("Connection info")}>
+              <Signal size={16} />{telemetry.videoCodec ? `${telemetry.videoCodec}` : "RTC"}
+            </button>
+            <button type="button" className="button button-secondary" onClick={() => {
+              if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+              else void surfaceRef.current?.requestFullscreen?.().catch(() => undefined);
+            }} aria-label={t("Fullscreen")}><Maximize2 size={16} /></button>
+            <button className="button button-secondary" onClick={() => call.setSurfaceOpen(false)}><ChevronDown />{t("Return to chat")}</button>
+          </div>
+        </header>
+
+        {panel === "stats" && (
+          <div className="call-stats-hud" role="status">
+            <span>RTT: <strong>{telemetry.rttMs ?? "—"} ms</strong></span>
+            <span>Jitter: <strong>{telemetry.jitterMs ?? "—"} ms</strong></span>
+            <span>Loss: <strong>{telemetry.packetLossPct ?? 0}%</strong></span>
+            <span>Audio: <strong>{telemetry.audioCodec ?? "OPUS"}</strong></span>
+            <span>Video: <strong>{telemetry.videoCodec ?? "—"} {telemetry.videoResolution ?? ""} {telemetry.videoFps ? `@ ${telemetry.videoFps}fps` : ""}</strong></span>
+          </div>
+        )}
+
+        {screenTiles.length > 0 && (
+          <div className="call-stage">
+            {screenTiles.map(({ participant, publication }) => (
+              <ScreenStageTile key={`${participant.identity}:screen`} participant={participant} publication={publication} />
+            ))}
+          </div>
+        )}
+
+        <div className={`participant-grid participant-count-${Math.min(call.participants.length, 6)}`}>
+          {call.participants.map((participant) => (
+            <ParticipantTile
+              key={participant.identity}
+              participant={participant}
+              active={call.activeSpeakerIds.has(participant.identity)}
+              localIdentity={call.room?.localParticipant.identity || ""}
+              volume={call.participantVolumes[participant.identity] ?? 1}
+              localMuted={call.localMutedIds.has(participant.identity)}
+              onVolumeChange={(v) => call.setParticipantVolume(participant.identity, v)}
+              onToggleLocalMute={() => call.toggleLocalMute(participant.identity)}
+            />
+          ))}
+          {call.participants.length === 0 && call.status !== "failed" && <p>{t("Connecting...")}</p>}
+        </div>
+
+        {call.status === "reconnecting" && <div className="call-state-banner">{t("Reconnecting...")}</div>}
+        {call.status === "failed" && <div className="call-state-banner is-error"><span>{t(call.error ?? "Call connection failed.")}</span>{call.error !== "Call ended." && <button className="button button-secondary" onClick={() => void call.retry()}>{t("Retry")}</button>}</div>}
+        {audioBlocked && <button className="button button-secondary call-enable-audio" onClick={() => void call.room?.startAudio().catch(() => undefined)}>{t("Enable call audio")}</button>}
+
+        <div className="call-controls" aria-label={t("Call controls")}>
+          <CallControl label={call.muted ? t("Unmute") : t("Mute")} active={call.muted} onClick={() => void call.toggleMute()} icon={call.muted ? <MicOff /> : <Mic />} />
+          <CallControl label={call.deafened ? t("Undeafen") : t("Deafen")} active={call.deafened} onClick={() => void call.toggleDeafen()} icon={call.deafened ? <HeadphoneOff /> : <Headphones />} />
+          <CallControl label={call.cameraEnabled ? t("Stop camera") : t("Camera")} active={call.cameraEnabled} onClick={() => void call.toggleCamera()} icon={call.cameraEnabled ? <Camera /> : <CameraOff />} />
+          <CallControl label={call.screenSharing ? t("Stop sharing") : t("Share")} active={call.screenSharing} onClick={() => {
+            const height = Number(resolution);
+            void call.toggleScreenShare({ width: Math.round(height * 16 / 9), height, frameRate: Number(frameRate), contentHint: optimize, audio: shareAudio });
+          }} icon={<MonitorUp />} />
+          <div ref={panelAnchor} className="call-extra-controls">
+            <div className="call-more-anchor">
+              <CallControl label={t("Devices")} active={panel === "devices"} expanded={panel === "devices"} onClick={() => togglePanel("devices")} icon={<Volume2 />} />
+              {panel === "devices" && <div className="call-quality-menu"><strong>{t("Devices")}</strong><CallDevices /></div>}
+            </div>
+            <div className="call-more-anchor">
+              <CallControl label={t("More")} active={panel === "quality"} expanded={panel === "quality"} onClick={() => togglePanel("quality")} icon={<MoreHorizontal />} />
+              {panel === "quality" && <div className="call-quality-menu">
+                <strong>{t("Screen share")}</strong>
+                <label>{t("Resolution")}<select value={resolution} onChange={(e) => setResolution(e.target.value)}><option value="720">720p</option><option value="1080">1080p</option><option value="1440">1440p</option></select></label>
+                <label>{t("Frame rate")}<select value={frameRate} onChange={(e) => setFrameRate(e.target.value)}><option value="15">{t("15 fps")}</option><option value="30">{t("30 fps")}</option><option value="60">{t("60 fps")}</option></select></label>
+                <label>{t("Optimize for")}<select value={optimize} onChange={(e) => setOptimize(e.target.value === "text" ? "text" : "motion")}><option value="motion">{t("Motion")}</option><option value="text">{t("Text")}</option></select></label>
+                <label className="checkbox-row"><input type="checkbox" checked={shareAudio} onChange={(e) => setShareAudio(e.target.checked)} />{t("Share system audio")}</label>
+                <button type="button" onClick={() => { closePanel(); app.setSettingsOpen(true, "voice"); }}><Settings2 />{t("Voice settings")}</button>
+              </div>}
+            </div>
+            <div className="call-more-anchor">
+              <CallControl label={t("Hang up")} danger expanded={call.canEnd && !direct ? panel === "hang-up" : undefined} onClick={() => {
+                if (call.canEnd && !direct) togglePanel("hang-up");
+                else void call.leave();
+              }} icon={<PhoneOff />} />
+              {panel === "hang-up" && <div className="call-quality-menu call-end-menu">
+                <button type="button" onClick={() => { closePanel(); void call.leave(); }}>{t("Leave call")}</button>
+                <button type="button" className="danger-text" onClick={() => { closePanel(); void call.leave({ endForEveryone: true }); }}>{t("End for everyone")}</button>
+              </div>}
+            </div>
+          </div>
+        </div>
+      </section>
+    </>
   );
 }
 
-function CallControl({ label, icon, onClick, active = false, danger = false }: { label: string; icon: React.ReactNode; onClick: () => void; active?: boolean; danger?: boolean }) {
-  return <button className={`call-control ${active ? "is-active" : ""} ${danger ? "is-danger" : ""}`} onClick={onClick}>{icon}<span>{label}</span></button>;
+function CallControl({ label, icon, onClick, active = false, danger = false, expanded }: { label: string; icon: React.ReactNode; onClick: () => void; active?: boolean; danger?: boolean; expanded?: boolean | undefined }) {
+  return <button type="button" title={label} aria-label={label} aria-expanded={expanded} aria-pressed={expanded === undefined && !danger ? active : undefined} className={`call-control ${active ? "is-active" : ""} ${danger ? "is-danger" : ""}`} onClick={onClick}>{icon}</button>;
 }
 
-function ParticipantTile({ participant, active, localIdentity }: { participant: Participant; active: boolean; localIdentity: string }) {
+function ScreenStageTile({ participant, publication }: { participant: Participant; publication: TrackPublication }) {
+  const t = useT();
   const videoRef = useRef<HTMLVideoElement>(null);
-  const audioRef = useRef<HTMLAudioElement>(null);
+  useEffect(() => {
+    const el = videoRef.current; const track = publication.track;
+    if (!el || !track) return;
+    track.attach(el);
+    return () => { track.detach(el); };
+  }, [publication.track]);
+  return (
+    <article className="participant-tile is-screen is-stage">
+      <video ref={videoRef} autoPlay playsInline muted />
+      <span className="participant-name">{participant.name || participant.identity} · {t("Screen")}</span>
+    </article>
+  );
+}
+
+function ParticipantTile({
+  participant, active, localIdentity, volume, localMuted, onVolumeChange, onToggleLocalMute,
+}: {
+  participant: Participant; active: boolean; localIdentity: string;
+  volume: number; localMuted: boolean; onVolumeChange: (v: number) => void; onToggleLocalMute: () => void;
+}) {
+  const t = useT();
+  const videoRef = useRef<HTMLVideoElement>(null);
   const publications = Array.from(participant.trackPublications.values());
-  const video = publications.find((publication) => publication.track?.kind === "video" && publication.source === "screen_share")
-    || publications.find((publication) => publication.track?.kind === "video");
-  const audio = publications.find((publication) => publication.track?.kind === "audio");
+  const video = publications.find((p) => !p.isMuted && p.track?.kind === "video" && p.source !== "screen_share");
+  const audio = publications.find((p) => p.source === "microphone");
   const metadata = parseMetadata(participant.metadata);
+  const isLocal = participant.identity === localIdentity;
 
   useEffect(() => {
-    const element = videoRef.current;
-    if (!element || !video?.track) return;
-    video.track.attach(element);
-    return () => { video.track?.detach(element); };
+    const el = videoRef.current; const track = video?.track;
+    if (!el || !track) return;
+    track.attach(el);
+    return () => { track.detach(el); };
   }, [video?.track]);
 
-  useEffect(() => {
-    const element = audioRef.current;
-    if (!element || !audio?.track || participant.identity === localIdentity) return;
-    audio.track.attach(element);
-    return () => { audio.track?.detach(element); };
-  }, [audio?.track, localIdentity, participant.identity]);
-
   const name = metadata.displayName || participant.name || participant.identity;
-  return <article className={`participant-tile ${active ? "is-speaking" : ""} ${video?.source === "screen_share" ? "is-screen" : ""}`}>
-    {video ? <video ref={videoRef} autoPlay playsInline muted={participant.identity === localIdentity} /> : <Avatar name={name} url={metadata.avatarUrl} color={metadata.avatarColor} size={80} />}
-    <audio ref={audioRef} autoPlay />
-    <span className="participant-name">{name}{participant.identity === localIdentity ? " (you)" : ""}</span>
-    {!audio && <MicOff className="participant-muted" aria-label="Muted" />}
-  </article>;
+  return (
+    <article className={`participant-tile ${active ? "is-speaking" : ""}`}>
+      {video ? <video ref={videoRef} autoPlay playsInline muted /> : <Avatar name={name} url={metadata.avatarUrl} color={metadata.avatarColor} size={80} />}
+      <span className="participant-name">{name}{isLocal ? t(" (you)") : ""}</span>
+      {(!audio || audio.isMuted) && <MicOff className="participant-muted" aria-label={t("Muted")} />}
+      {!isLocal && (
+        <div className="participant-volume-bar" aria-label={t("User volume")}>
+          <button type="button" onClick={onToggleLocalMute} aria-label={localMuted ? t("Unmute user") : t("Mute user")}>
+            {localMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+          </button>
+          <input type="range" min={0} max={2} step={0.05} value={localMuted ? 0 : volume} onChange={(e) => onVolumeChange(Number(e.target.value))} aria-label={t("{name} volume", { name })} />
+          <span>{Math.round((localMuted ? 0 : volume) * 100)}%</span>
+        </div>
+      )}
+    </article>
+  );
 }
 
 function parseMetadata(metadata?: string) {

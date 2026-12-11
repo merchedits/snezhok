@@ -1,18 +1,18 @@
+import { useT } from "../lib/i18n.js";
 import { useMemo, useState, type FormEvent } from "react";
-import { Check, Menu, MessageCircle, Search, UserRoundPlus, Users, X } from "lucide-react";
-import type { FriendEntry } from "@snezhok/contracts";
-import { api, RequestError } from "../lib/api.js";
+import { ArrowLeft, Check, MessageCircle, Search, UserRoundPlus, Users, X } from "lucide-react";
 import { useApp } from "../state/AppContext.js";
-import { Avatar, EmptyState, IconButton } from "./ui.js";
-
-type FriendTab = "all" | "online" | "requests";
+import { useContactActions } from "./useContactActions.js";
+import { Avatar, ConnectionNotice, EmptyState, IconButton } from "./ui.js";
 
 export function FriendsView() {
+  const t = useT();
   const app = useApp();
-  const [tab, setTab] = useState<FriendTab>("all");
+  const tab = app.friendsTab;
   const [query, setQuery] = useState("");
   const [username, setUsername] = useState("");
-  const [requestError, setRequestError] = useState<string | null>(null);
+  const actions = useContactActions();
+  const available = app.online && app.verified && !actions.busy;
   const friends = app.bootstrap?.friends || [];
 
   const visible = useMemo(() => friends.filter((entry) => {
@@ -24,61 +24,35 @@ export function FriendsView() {
 
   const addFriend = async (event: FormEvent) => {
     event.preventDefault();
-    setRequestError(null);
-    try {
-      const result = await api.sendFriendRequest(username);
-      app.replaceFriend(result.entry);
-      setUsername("");
-      app.announce("Friend request sent.");
-    } catch (error) {
-      setRequestError(error instanceof RequestError ? error.message : "Request failed. Retry.");
-    }
-  };
-
-  const respond = async (entry: FriendEntry, accept: boolean) => {
-    if (!entry.requestId) return;
-    if (entry.relationship === "outgoing") {
-      await api.cancelFriendRequest(entry.requestId);
-      app.removeFriendEntry(entry.user.id);
-      return;
-    }
-    const result = await api.respondFriendRequest(entry.requestId, accept);
-    if (accept) app.replaceFriend(result.entry); else app.removeFriendEntry(entry.user.id);
-  };
-
-  const message = async (entry: FriendEntry) => {
-    const existing = app.bootstrap?.conversations.find((conversation) => conversation.kind === "direct" && conversation.participants.some((member) => member.id === entry.user.id));
-    if (existing) return app.selectStream({ kind: "conversation", id: existing.id });
-    const result = await api.createConversation([entry.user.id]);
-    await app.refreshBootstrap();
-    app.selectStream({ kind: "conversation", id: result.conversationId });
+    if (await actions.addFriend(username)) setUsername("");
   };
 
   return (
     <section className="friends-view">
-      <header className="content-header mobile-content-header"><IconButton label="Open navigation" className="mobile-only" onClick={() => app.setDrawerOpen(true)}><Menu /></IconButton><div className="header-title"><Users /><strong>Friends</strong></div></header>
+      <header className="content-header mobile-content-header"><IconButton label={t("Back to chats")} className="mobile-only" onClick={() => app.setDrawerOpen(true)}><ArrowLeft /></IconButton><div className="header-title"><Users /><strong>{t("Friends")}</strong></div></header>
+      <ConnectionNotice online={app.online} socketConnected={app.socketConnected} />
       <div className="friends-toolbar">
-        <div className="segmented-tabs" role="tablist" aria-label="Friend filters">
-          <button role="tab" aria-selected={tab === "all"} onClick={() => setTab("all")}>All</button>
-          <button role="tab" aria-selected={tab === "online"} onClick={() => setTab("online")}>Online</button>
-          <button role="tab" aria-selected={tab === "requests"} onClick={() => setTab("requests")}>Requests</button>
+        <div className="segmented-tabs" role="tablist" aria-label={t("Friend filters")}>
+          <button role="tab" aria-selected={tab === "all"} onClick={() => app.showFriends("all")}>{t("All")}</button>
+          <button role="tab" aria-selected={tab === "online"} onClick={() => app.showFriends("online")}>{t("Online")}</button>
+          <button role="tab" aria-selected={tab === "requests"} onClick={() => app.showFriends("requests")}>{t("Requests")}</button>
         </div>
         <form className="add-friend" onSubmit={addFriend}>
           <UserRoundPlus />
-          <input value={username} onChange={(event) => setUsername(event.target.value)} placeholder="Add by username" aria-label="Username" required />
-          <button className="button button-primary">Send request</button>
+          <input value={username} onChange={(event) => setUsername(event.target.value)} placeholder={t("Add by username")} aria-label={t("Username")} required />
+          <button className="button button-primary" disabled={!available || !username.trim()}>{t("Send request")}</button>
         </form>
-        {requestError && <p className="form-error" role="alert">{requestError}</p>}
-        <label className="list-filter"><Search /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search friends" /></label>
+        {actions.failure && <p className="form-error" role="alert">{t(actions.failure.copy)}</p>}
+        <label className="list-filter"><Search /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("Search friends")} /></label>
       </div>
       <div className="friend-list">
-        {visible.length === 0 ? <EmptyState icon={<Users />} text={tab === "requests" ? "No pending friend requests." : "No friends found."} /> : visible.map((entry) => (
+        {visible.length === 0 ? <EmptyState icon={<Users />} text={tab === "requests" ? t("No pending friend requests.") : t("No friends found.")} /> : visible.map((entry) => (
           <div className="friend-row" key={entry.user.id}>
             <Avatar user={entry.user} presence={entry.user.presence} size={44} />
-            <span className="row-copy"><strong>{entry.user.displayName}</strong><small>@{entry.user.username} · {entry.relationship === "friend" ? entry.user.presence : entry.relationship}</small></span>
-            {entry.relationship === "friend" && <IconButton label="Message" onClick={() => void message(entry)}><MessageCircle /></IconButton>}
-            {entry.relationship === "incoming" && <><IconButton label="Accept" onClick={() => void respond(entry, true)}><Check /></IconButton><IconButton label="Decline" onClick={() => void respond(entry, false)}><X /></IconButton></>}
-            {entry.relationship === "outgoing" && <button className="button button-secondary" onClick={() => void respond(entry, false)}>Cancel</button>}
+            <span className="row-copy"><strong>{entry.user.displayName}</strong><small>@{entry.user.username} · {t(entry.relationship === "friend" ? entry.user.presence : entry.relationship)}</small></span>
+            {entry.relationship === "friend" && <IconButton label={t("Message")} disabled={!available} onClick={() => void actions.startDirectMessage(entry.user)}><MessageCircle /></IconButton>}
+            {entry.relationship === "incoming" && <><IconButton label={t("Accept")} disabled={!available} onClick={() => void actions.respond(entry, true)}><Check /></IconButton><IconButton label={t("Decline")} disabled={!available} onClick={() => void actions.respond(entry, false)}><X /></IconButton></>}
+            {entry.relationship === "outgoing" && <button className="button button-secondary" disabled={!available} onClick={() => void actions.respond(entry, false)}>{t("Cancel")}</button>}
           </div>
         ))}
       </div>

@@ -1,0 +1,11 @@
+[Unit]
+Description=Poll GitHub for new Snezhok revisions and auto-deploy
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+RandomizedDelaySec=10s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

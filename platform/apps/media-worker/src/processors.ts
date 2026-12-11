@@ -4,6 +4,7 @@ import sharp from "sharp";
 import { config } from "./config.js";
 import { MEDIA_LIMITS, validateOutputVariants, validateSourceMetadata } from "./mediaLimits.js";
 import { runMediaCommand } from "./subprocess.js";
+import { rgbaToThumbHash } from "./thumbHash.js";
 import type { MediaJob, OutputVariant, Quality } from "./types.js";
 
 export interface ProcessContext {
@@ -116,7 +117,8 @@ async function processColorCollage(inputs: string[], directory: string, context:
     .resize(320, 320, { fit: "cover" })
     .webp({ quality: 76, effort: 4 })
     .toFile(thumbnail);
-  return [variant("primary", "color-collage-2160", primary, "image/png", primaryMeta.width, primaryMeta.height), variant("thumbnail", "thumbnail-320", thumbnail, "image/webp", thumbnailMeta.width, thumbnailMeta.height)];
+  const thumbHash = await computeThumbHash(thumbnail);
+  return [variant("primary", "color-collage-2160", primary, "image/png", primaryMeta.width, primaryMeta.height), variant("thumbnail", "thumbnail-320", thumbnail, "image/webp", thumbnailMeta.width, thumbnailMeta.height, null, thumbHash)];
 }
 
 async function processOriginal(job: MediaJob, input: string, directory: string, context: ProcessContext): Promise<OutputVariant[]> {
@@ -139,7 +141,8 @@ async function processOriginal(job: MediaJob, input: string, directory: string, 
       })
       .webp({ quality: 72 })
       .toFile(thumbnail);
-    return [variant("primary", "original", input, job.originalMimeType, rotated ? metadata.height : metadata.width, rotated ? metadata.width : metadata.height), variant("thumbnail", "thumbnail-320", thumbnail, "image/webp", thumbMeta.width, thumbMeta.height)];
+    const thumbHash = await computeThumbHash(thumbnail);
+    return [variant("primary", "original", input, job.originalMimeType, rotated ? metadata.height : metadata.width, rotated ? metadata.width : metadata.height), variant("thumbnail", "thumbnail-320", thumbnail, "image/webp", thumbMeta.width, thumbMeta.height, null, thumbHash)];
   }
   const metadata = await probe(input, context);
   const primary = variant("primary", "original", input, job.originalMimeType, metadata.width, metadata.height, metadata.durationMs);
@@ -150,34 +153,35 @@ async function processImage(job: MediaJob, input: string, directory: string): Pr
   const profile = imageProfiles[job.profile === "original" ? "high" : job.profile];
   const primary = path.join(directory, "primary.webp");
   const thumbnail = path.join(directory, "thumbnail.webp");
-  // rotate() honors EXIF orientation; omitting withMetadata() strips EXIF/IPTC/XMP and location data.
-  const mainMeta = await sharp(input, {
+  // Single decode + EXIF auto-rotate; clone pipeline for thumbnail to avoid decoding source twice.
+  const base = sharp(input, {
     failOn: "warning",
     limitInputPixels: MEDIA_LIMITS.maxImagePixels,
-  })
-    .rotate()
-    .resize({
-      width: profile.size,
-      height: profile.size,
-      fit: "inside",
-      withoutEnlargement: true,
-    })
-    .webp({ quality: profile.quality, effort: 4 })
-    .toFile(primary);
-  const thumbMeta = await sharp(input, {
-    failOn: "warning",
-    limitInputPixels: MEDIA_LIMITS.maxImagePixels,
-  })
-    .rotate()
-    .resize({
-      width: 320,
-      height: 320,
-      fit: "inside",
-      withoutEnlargement: true,
-    })
-    .webp({ quality: 72, effort: 4 })
-    .toFile(thumbnail);
-  return [variant("primary", job.profile, primary, "image/webp", mainMeta.width, mainMeta.height), variant("thumbnail", "thumbnail-320", thumbnail, "image/webp", thumbMeta.width, thumbMeta.height)];
+  }).rotate();
+  const [mainMeta, thumbMeta] = await Promise.all([
+    base
+      .clone()
+      .resize({
+        width: profile.size,
+        height: profile.size,
+        fit: "inside",
+        withoutEnlargement: true,
+      })
+      .webp({ quality: profile.quality, effort: 4 })
+      .toFile(primary),
+    base
+      .clone()
+      .resize({
+        width: 320,
+        height: 320,
+        fit: "inside",
+        withoutEnlargement: true,
+      })
+      .webp({ quality: 72, effort: 4 })
+      .toFile(thumbnail),
+  ]);
+  const thumbHash = await computeThumbHash(thumbnail);
+  return [variant("primary", job.profile, primary, "image/webp", mainMeta.width, mainMeta.height), variant("thumbnail", "thumbnail-320", thumbnail, "image/webp", thumbMeta.width, thumbMeta.height, null, thumbHash)];
 }
 
 async function processVideo(job: MediaJob, input: string, directory: string, context: ProcessContext): Promise<OutputVariant[]> {
@@ -227,7 +231,21 @@ async function videoThumbnail(input: string, directory: string, context: Process
   const meta = await sharp(await readFile(frame))
     .webp({ quality: 72 })
     .toFile(thumbnail);
-  return variant("thumbnail", "thumbnail-320", thumbnail, "image/webp", meta.width, meta.height);
+  const thumbHash = await computeThumbHash(thumbnail);
+  return variant("thumbnail", "thumbnail-320", thumbnail, "image/webp", meta.width, meta.height, null, thumbHash);
+}
+
+async function computeThumbHash(imagePath: string): Promise<string | null> {
+  try {
+    const { data, info } = await sharp(imagePath)
+      .resize(32, 32, { fit: "inside", withoutEnlargement: true })
+      .ensureAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    return rgbaToThumbHash(info.width, info.height, new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+  } catch {
+    return null;
+  }
 }
 
 async function probe(input: string, context: ProcessContext) {
@@ -285,7 +303,7 @@ function createWaveformAccumulator(expectedSamples: number, bins: number) {
   };
 }
 
-function variant(role: "primary" | "thumbnail", profile: string, file: string, mimeType: string, width: number | null = null, height: number | null = null, durationMs: number | null = null): OutputVariant {
+function variant(role: "primary" | "thumbnail", profile: string, file: string, mimeType: string, width: number | null = null, height: number | null = null, durationMs: number | null = null, thumbHash: string | null = null): OutputVariant {
   return {
     role,
     profile,
@@ -295,6 +313,7 @@ function variant(role: "primary" | "thumbnail", profile: string, file: string, m
     height: height ?? null,
     durationMs,
     waveform: null,
+    thumbHash,
   };
 }
 

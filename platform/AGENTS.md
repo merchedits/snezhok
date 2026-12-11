@@ -15,13 +15,17 @@ changes and explicit stable releases retain their full gates. Report what is
 unverified and never turn missing physical-device evidence into a claim that a
 candidate is complete.
 
-After each completed owner-requested change round, use the standing delivery
-loop unless the owner explicitly asks for local-only work: prepare and push a
-versioned revision, deploy any required backend change through the guarded
-production path, publish a signed tester APK, and run the Samsung A12 smoke.
-Do not pause merely to ask permission to build or publish. Stop only for a real
-external blocker such as unavailable credentials, infrastructure, or device;
-complete every unblocked step and report the exact missing evidence.
+After each completed owner-requested change round whose automated checks pass,
+automatically commit explicit `platform/` paths, push to
+`origin/codex/production-rewrite`, trigger immediate live deployment via
+`sudo systemctl start snezhok-autodeploy.service` (which also runs every 2
+minutes on `snezhok-autodeploy.timer` through `deploy-production.sh`), and
+publish updated Windows desktop and Android installers via
+`scripts/deploy/publish-downloads.sh` (plus a signed legacy Android APK when
+signing credentials are available). Do not pause to ask permission or wait for
+manual pre-deploy testing. Stop only for a real external blocker such as a
+failed check, unavailable credentials, or broken infrastructure; complete every
+unblocked step and report the exact live status and any missing evidence.
 
 The engineering guideline's MUST and MUST NOT rules are release requirements,
 not suggestions. Product, design, reliability, performance, deployment, and

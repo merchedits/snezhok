@@ -12,7 +12,7 @@ const schema = z.object({
   DATABASE_NAME: z.string().min(1).default("snezhok"),
   DATABASE_USER: z.string().min(1).optional(),
   DATABASE_PASSWORD: z.string().min(1).optional(),
-  DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(20).default(5),
+  DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(50).default(15),
   DATABASE_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(300_000).default(15_000),
   DATABASE_QUERY_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(300_000).default(20_000),
   DATABASE_IDLE_TRANSACTION_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(300_000).default(30_000),
@@ -43,6 +43,15 @@ const schema = z.object({
   WEB_DIST_PATH: z.string().optional(),
   ANDROID_APK_PATH: z.string().optional(),
   ANDROID_RELEASE_MANIFEST_PATH: z.string().optional(),
+  VAPID_PUBLIC_KEY: z.string().optional(),
+  VAPID_PRIVATE_KEY: z.string().optional(),
+  VAPID_SUBJECT: z.string().optional(),
+  SMTP_HOST: z.string().optional(),
+  SMTP_PORT: z.preprocess((value) => (value === "" || value === undefined ? undefined : value), z.coerce.number().int().min(1).max(65_535).optional()),
+  SMTP_USER: z.string().optional(),
+  SMTP_PASS: z.string().optional(),
+  SMTP_FROM: z.string().optional(),
+  SMTP_SECURE: z.preprocess((value) => (value === "true" ? true : value === "false" ? false : undefined), z.boolean().optional()),
 });
 
 const parsed = schema.parse(process.env);

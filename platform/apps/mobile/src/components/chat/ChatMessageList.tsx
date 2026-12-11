@@ -1,13 +1,11 @@
 import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import { useIsFocused } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
-import * as Haptics from "expo-haptics";
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ElementRef } from "react";
-import { ActivityIndicator, AppState, Platform, Pressable, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent, type ScrollViewProps, type ViewToken } from "react-native";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { AppState, Platform, Pressable, View, type NativeScrollEvent, type NativeSyntheticEvent, type ViewToken } from "react-native";
 import type { SharedValue } from "react-native-reanimated";
-import { KeyboardChatScrollView } from "react-native-keyboard-controller";
 
-import type { ConversationSummary, Message, UserSummary } from "@snezhok/contracts";
+import type { ConversationSummary, Message } from "@snezhok/contracts";
 
 import { recordPerformance } from "../../diagnostics/diagnostics";
 import { usePalette } from "../../hooks/usePalette";
@@ -24,37 +22,18 @@ import { useAppStore } from "../../store/useAppStore";
 import type { RootStackParamList } from "../../types";
 import { initialChatTimelineIndex, readChatTimelineMemory, rememberChatTimelinePosition } from "../../ui/chat/chatTimelineMemory";
 import { AppIcon } from "../AppIcon";
-import { ContentFailureBoundary } from "../ContentFailureBoundary";
-import { MessageBubble } from "../MessageBubble";
-import { SwipeReplyRow } from "../SwipeReplyRow";
 import { useAppDialog } from "../AppDialogProvider";
-import { ChatDayDivider, ChatUnreadDivider } from "./ChatTimelineDividers";
-
-const INITIAL_RENDERED_MESSAGES = 80, MESSAGE_PAGE_SIZE = 60;
-// FlashList uses a viewport ratio; a pixel-like value made history focus jump.
-const maintainVisibleMessagePosition = {
-  startRenderingFromBottom: true,
-  autoscrollToBottomThreshold: 0.2,
-  animateAutoScrollToBottom: false,
-} as const;
-const messageKey = (message: Message) => message.id;
-const TelegramKeyboardScrollView = forwardRef<ElementRef<typeof KeyboardChatScrollView>, ScrollViewProps>((props, ref) => (
-  <KeyboardChatScrollView
-    {...props}
-    ref={ref}
-    automaticallyAdjustContentInsets={false}
-    contentInsetAdjustmentBehavior="never"
-    keyboardLiftBehavior="always"
-  />
-));
-TelegramKeyboardScrollView.displayName = "TelegramKeyboardScrollView";
-const messageCellType = (message: Message) => {
-  if (message.activity) return `activity-${message.activity.type}`;
-  const attachments = renderableAttachments(message.attachments);
-  if (message.kind === "voice" || attachments.some((attachment) => attachment.kind === "audio")) return "voice";
-  if (attachments.some((attachment) => attachment.kind === "image" || attachment.kind === "video")) return "media";
-  return message.kind;
-};
+import {
+  ChatMessageRow,
+  ChatTimelineEmpty,
+  INITIAL_RENDERED_MESSAGES,
+  MESSAGE_PAGE_SIZE,
+  TelegramKeyboardScrollView,
+  chatMessageListStyles as styles,
+  maintainVisibleMessagePosition,
+  messageCellType,
+  messageKey,
+} from "./ChatMessageListParts";
 
 export interface ChatMessageListHandle { jumpToMessage: (messageId: string) => Promise<void>; scrollToEnd: () => void }
 
@@ -261,27 +240,15 @@ export const ChatMessageList = forwardRef<ChatMessageListHandle, Props>(function
     for (const token of viewableItems) {
       if (!token.isViewable || !token.item) continue;
       if (token.index !== null && (firstVisible?.index == null || token.index < firstVisible.index)) firstVisible = token;
-      for (const attachment of renderableAttachments(token.item.attachments)) {
-        const candidates = attachment.kind === "image"
-          ? [attachment.thumbnailUrl, attachment.url]
-          : attachment.kind === "video"
-            ? [attachment.thumbnailUrl]
-            : [];
+      for (const a of renderableAttachments(token.item.attachments)) {
+        const candidates = a.kind === "image" ? [a.thumbnailUrl, a.url] : a.kind === "video" ? [a.thumbnailUrl] : [];
         for (const uri of candidates) {
-          if (!uri || warmedMediaUris.current.has(uri)) continue;
-          warmedMediaUris.current.add(uri);
-          pending.push(uri);
+          if (uri && !warmedMediaUris.current.has(uri)) { warmedMediaUris.current.add(uri); pending.push(uri); }
         }
       }
     }
     if (pending.length > 0) void prefetchAuthorizedMedia(pending.slice(0, 18)).catch(() => false);
-    if (firstVisible?.item) {
-      rememberChatTimelinePosition(streamId, {
-        anchorMessageId: firstVisible.item.id,
-        renderLimit,
-        atBottom: atBottom.current,
-      });
-    }
+    if (firstVisible?.item) rememberChatTimelinePosition(streamId, { anchorMessageId: firstVisible.item.id, renderLimit, atBottom: atBottom.current });
   }, [renderLimit, streamId]);
 
   const revealOlderMessages = useCallback(async () => {
@@ -309,47 +276,27 @@ export const ChatMessageList = forwardRef<ChatMessageListHandle, Props>(function
     recordPerformance(chatOpenPerformanceKind(cachedMessageCountAtOpen.current), performance.now() - openedAt, { cachedMessages: cachedMessageCountAtOpen.current });
   }, [openedAt]);
 
-  const renderMessage = useCallback(({ item, index }: { item: Message; index: number }) => {
-    const previous = renderedMessages[index - 1];
-    const showDay = !previous || new Date(previous.createdAt).toDateString() !== new Date(item.createdAt).toDateString();
-    const groupedWithPrevious = !showDay && previous?.sender.id === item.sender.id && item.createdAt - previous.createdAt <= 5 * 60_000;
-    const showSender = (streamKind === "channel" || isGroup) && !groupedWithPrevious;
-    const showUnread = unreadBoundary.current.sequence === item.sequence;
-    return (
-      <View>
-        {showUnread ? <ChatUnreadDivider /> : null}
-        {showDay ? <ChatDayDivider timestamp={item.createdAt} /> : null}
-        <SwipeReplyRow
-          disabled={selectionMode || Boolean(item.pending || item.failed || item.activity)}
-          onReply={() => { onReply(item); void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined); }}
-        >
-          <ContentFailureBoundary contentKey={`${item.id}:${item.revision ?? 0}`} domain={item.activity ? "activity" : "message"}>
-            <MessageBubble
-              streamId={streamId}
-              message={item}
-              mine={item.sender.id === meId}
-              showSender={showSender}
-              variant={streamKind === "channel" ? "channel" : "bubble"}
-              selected={selectedIds.has(item.id)}
-              selectionMode={selectionMode}
-              selectionProgress={selectionProgress}
-              onPress={() => onToggleSelection(item)}
-              onLongPress={() => {
-                if (!selectedIds.has(item.id)) onToggleSelection(item);
-                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
-              }}
-              onOpenReactions={(anchorY) => onOpenReactions(item, anchorY)}
-              onRetry={() => void (item.attachments.length ? retryAttachmentTransfer(item.clientId ?? item.id) : retryOutbox())
-                .catch(() => showDialog(t("requestFailed"), t("tryAgain")))}
-              onReplyPress={(messageId) => void jumpToMessage(messageId)}
-              onReact={(emoji) => void toggleReaction(item, emoji).catch(() => showDialog(t("requestFailed"), t("tryAgain")))}
-              onOpenActivity={() => onOpenActivity(item)}
-            />
-          </ContentFailureBoundary>
-        </SwipeReplyRow>
-      </View>
-    );
-  }, [isGroup, jumpToMessage, meId, onOpenActivity, onOpenReactions, onReply, onToggleSelection, renderedMessages, retryAttachmentTransfer, retryOutbox, selectedIds, selectionMode, selectionProgress, showDialog, streamId, streamKind, t, toggleReaction]);
+  const renderMessage = useCallback(({ item, index }: { item: Message; index: number }) => (
+    <ChatMessageRow
+      item={item}
+      previous={renderedMessages[index - 1]}
+      streamId={streamId}
+      streamKind={streamKind}
+      meId={meId}
+      isGroup={isGroup}
+      showUnread={unreadBoundary.current.sequence === item.sequence}
+      selected={selectedIds.has(item.id)}
+      selectionMode={selectionMode}
+      selectionProgress={selectionProgress}
+      onToggleSelection={onToggleSelection}
+      onReply={onReply}
+      onOpenReactions={onOpenReactions}
+      onRetry={(msg) => void (msg.attachments.length ? retryAttachmentTransfer(msg.clientId ?? msg.id) : retryOutbox()).catch(() => showDialog(t("requestFailed"), t("tryAgain")))}
+      onJump={(id) => void jumpToMessage(id)}
+      onReact={(msg, emoji) => void toggleReaction(msg, emoji).catch(() => showDialog(t("requestFailed"), t("tryAgain")))}
+      onOpenActivity={onOpenActivity}
+    />
+  ), [isGroup, jumpToMessage, meId, onOpenActivity, onOpenReactions, onReply, onToggleSelection, renderedMessages, retryAttachmentTransfer, retryOutbox, selectedIds, selectionMode, selectionProgress, showDialog, streamId, streamKind, t, toggleReaction]);
 
   return (
     <View testID="chat_timeline" style={styles.viewport}>
@@ -375,11 +322,7 @@ export const ChatMessageList = forwardRef<ChatMessageListHandle, Props>(function
         onStartReached={() => void revealOlderMessages().catch(() => undefined)}
         onStartReachedThreshold={0.2}
         onLoad={recordFirstPaint}
-        ListEmptyComponent={historyState === "error"
-          ? <View style={styles.empty}><Text style={[styles.emptyTitle, { color: palette.text }]}>{title}</Text><Text style={[styles.emptyText, { color: palette.secondaryText }]}>{t("tryAgain")}</Text><Pressable accessibilityRole="button" onPress={() => void refreshHistory()} style={[styles.retry, { backgroundColor: palette.accent }]}><Text style={[styles.retryText, { color: palette.onAccent }]}>{t("tryAgain")}</Text></Pressable></View>
-          : historyState !== "ready"
-            ? <View style={styles.empty}><ActivityIndicator color={palette.accent} /></View>
-            : <View style={styles.empty}><Text style={[styles.emptyTitle, { color: palette.text }]}>{title}</Text><Text style={[styles.emptyText, { color: palette.secondaryText }]}>{t("noMessages")}</Text></View>}
+        ListEmptyComponent={<ChatTimelineEmpty historyState={historyState} title={title} onRetry={() => void refreshHistory()} />}
       />
       {showJumpToBottom ? (
         <Pressable
@@ -393,16 +336,4 @@ export const ChatMessageList = forwardRef<ChatMessageListHandle, Props>(function
       ) : null}
     </View>
   );
-});
-
-const styles = StyleSheet.create({
-  viewport: { flex: 1, overflow: "hidden" },
-  list: { flex: 1 },
-  content: { paddingVertical: 8 },
-  empty: { alignItems: "center", paddingTop: 90, paddingHorizontal: 24 },
-  emptyTitle: { fontSize: 20, fontWeight: "800" },
-  emptyText: { fontSize: 14, marginTop: 6 },
-  retry: { minWidth: 132, height: 44, marginTop: 16, paddingHorizontal: 18, borderRadius: 22, alignItems: "center", justifyContent: "center" },
-  retryText: { fontSize: 15, fontWeight: "800" },
-  jumpToBottom: { position: "absolute", right: 12, bottom: 12, width: 44, height: 44, borderRadius: 22, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center", elevation: 5 },
 });

@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { readSnapshot } from "../../db/pool.js";
 import { requireAuth } from "../auth/middleware.js";
-import { getMessageById } from "../messages/service.js";
+import { getMessagesByIds } from "../messages/service.js";
 import { visibleChannelIdsForUser } from "../servers/permissions.js";
 import { mapUser, publicUserSelect, type PublicUserRow } from "../users/queries.js";
 
@@ -42,7 +42,8 @@ export async function searchRoutes(app: FastifyInstance) {
            (m.stream_kind='channel' AND m.stream_id=ANY($6::uuid[])))))
          ORDER BY a.filename LIMIT $5`, [request.auth.id, query.q, `%${query.q}%`, query.scope, query.limit, visibleChannelIds]),
       ]);
-      const messages = await Promise.all(messageIds.rows.map((row) => getMessageById(client, row.id, request.auth.id)));
+      const orderedIds = messageIds.rows.map((row) => row.id);
+      const messages = orderedIds.length ? await getMessagesByIds(client, orderedIds, request.auth.id) : [];
       return { users: users.rows.map(mapUser), messages, files: files.rows.map((row) => ({ id: row.id, filename: row.filename, kind: row.kind, bytes: Number(row.bytes), url: `/api/v1/files/${row.id}` })) };
     });
   });
@@ -63,7 +64,8 @@ export async function searchRoutes(app: FastifyInstance) {
        ORDER BY m.created_at DESC,m.id DESC LIMIT $4`,
         [request.auth.id, cursor?.atMicros ?? null, cursor?.id ?? null, query.limit, visibleChannelIds],
       );
-      const items = await Promise.all(result.rows.map((row) => getMessageById(client, row.id, request.auth.id)));
+      const orderedIds = result.rows.map((row) => row.id);
+      const items = orderedIds.length ? await getMessagesByIds(client, orderedIds, request.auth.id) : [];
       const last = result.rows.at(-1);
       return { items, nextCursor: last && result.rows.length === query.limit ? `${last.created_at_us}:${last.id}` : null };
     });

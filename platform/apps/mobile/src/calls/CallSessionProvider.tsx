@@ -18,12 +18,12 @@ import { CompactCallBar } from "./CompactCallBar";
 import { IncomingCallOverlay } from "./IncomingCallOverlay";
 import { callCopy } from "./callStrings";
 import type { CallNetworkStats } from "./callStats";
-import { mayPublishSource } from "./callPublishPermissions";
+import { callKind, canPublishSource, emptyCallStats, requestAndroidPermission, retryCallLifecycle, withCallSetupTimeout, type CallKind } from "./callSessionHelpers";
 import { startCallForegroundService, stopCallForegroundService, updateCallForegroundService } from "./callForegroundService";
 import { useIncomingCallController } from "./useIncomingCallController";
 import { useCallStatsSampler } from "./useCallStatsSampler";
 
-export type CallKind = "direct" | "group" | "voice";
+export { canPublishSource, type CallKind };
 export type CallSessionStatus = "connecting" | "connected" | "reconnecting";
 export interface ActiveCallSession {
   streamId: string;
@@ -59,8 +59,8 @@ interface CallSessionContextValue {
   answerIncoming(video: boolean): void;
   declineIncoming(): void;
 }
-const emptyStats: CallNetworkStats = { pingMs: null, jitterMs: null, packetLossPercent: null, inboundKbps: 0, outboundKbps: 0, codecs: [], iceCandidateType: null, transportProtocol: null, sampledAt: 0 };
 const CallSessionContext = createContext<CallSessionContextValue | null>(null);
+const CallStatsContext = createContext<CallNetworkStats>(emptyCallStats);
 
 export class ActiveCallConflictError extends Error {
   constructor() {
@@ -80,6 +80,7 @@ export function CallSessionProvider({ children }: { children: ReactNode }) {
   const copy = callCopy(language);
   const [room, setRoom] = useState<Room | null>(null);
   const [session, setSession] = useState<ActiveCallSession | null>(null);
+  const [callStats, setCallStats] = useState<CallNetworkStats>(emptyCallStats);
   const [callScreenVisible, setCallScreenVisible] = useState(false);
   const roomRef = useRef<Room | null>(null);
   const sessionRef = useRef<ActiveCallSession | null>(null);
@@ -203,6 +204,9 @@ export function CallSessionProvider({ children }: { children: ReactNode }) {
 
     const operation = (async () => {
       if (!(await requestAndroidPermission(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO))) throw new Error(t("microphonePermissionDenied"));
+      if (Platform.OS === "android" && Number(Platform.Version) >= 31 && PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT) {
+        await requestAndroidPermission(PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT).catch(() => false);
+      }
       // expo-audio and LiveKit both own Android audio focus. Hand it to the
       // call explicitly before configuring the communication session.
       stopVoicePlayback();
@@ -213,7 +217,7 @@ export function CallSessionProvider({ children }: { children: ReactNode }) {
       const kind = callKind(input.streamId, conversations, channels);
       const provisional: ActiveCallSession = {
         streamId: input.streamId, title: input.title, callId: null, roomName: null, kind, canEnd: false,
-        status: "connecting", startedAt: Date.now(), reconnects: 0, audioRoutes: [], audioRoute: null, stats: emptyStats, cameraFailure: false,
+        status: "connecting", startedAt: Date.now(), reconnects: 0, audioRoutes: [], audioRoute: null, stats: emptyCallStats, cameraFailure: false,
       };
       sessionRef.current = provisional;
       setSession(provisional);
@@ -245,7 +249,6 @@ export function CallSessionProvider({ children }: { children: ReactNode }) {
           dynacast: true,
           publishDefaults: {
             simulcast: profile.simulcast,
-            videoCodec: "vp8",
             audioPreset: { maxBitrate: profile.audioBitrate },
             videoEncoding: { maxBitrate: profile.camera.maxBitrate, maxFramerate: profile.camera.frameRate },
             screenShareEncoding: { maxBitrate: profile.screen.maxBitrate, maxFramerate: profile.screen.frameRate },
@@ -343,7 +346,7 @@ export function CallSessionProvider({ children }: { children: ReactNode }) {
     void clearLocalCall({ notifyServer: true });
   }, [clearLocalCall, phase]);
 
-  useCallStatsSampler(room, (stats) => updateSession((current) => ({ ...current, stats })));
+  useCallStatsSampler(room, setCallStats);
 
   const openCurrentCall = useCallback(() => {
     const active = sessionRef.current;
@@ -354,7 +357,7 @@ export function CallSessionProvider({ children }: { children: ReactNode }) {
   const setCameraFailure = useCallback((failed: boolean) => updateSession((current) => ({ ...current, cameraFailure: failed })), [updateSession]);
   const value = useMemo<CallSessionContextValue>(() => ({ room, session, startCall, leaveCall, toggleMicrophone, setCameraFailure, setAudioRoute, setCallScreenVisible, answerIncoming, declineIncoming }), [answerIncoming, declineIncoming, leaveCall, room, session, setAudioRoute, setCameraFailure, startCall, toggleMicrophone]);
   return <CallSessionContext.Provider value={value}>
-    {children}
+    <CallStatsContext.Provider value={callStats}>{children}</CallStatsContext.Provider>
     <IncomingCallOverlay call={phase === "ready" ? incoming : null} language={language} onAnswer={answerIncoming} onDecline={declineIncoming} />
     <CompactCallBar
       visible={Boolean(session && room && !callScreenVisible)}
@@ -369,53 +372,12 @@ export function CallSessionProvider({ children }: { children: ReactNode }) {
   </CallSessionContext.Provider>;
 }
 
+export function useCallStats(): CallNetworkStats {
+  return useContext(CallStatsContext);
+}
+
 export function useCallSession(): CallSessionContextValue {
   const value = useContext(CallSessionContext);
   if (!value) throw new Error("useCallSession must be used inside CallSessionProvider");
   return value;
-}
-
-async function requestAndroidPermission(permission: typeof PermissionsAndroid.PERMISSIONS.CAMERA | typeof PermissionsAndroid.PERMISSIONS.RECORD_AUDIO): Promise<boolean> {
-  if (Platform.OS !== "android") return true;
-  if (await PermissionsAndroid.check(permission)) return true;
-  return (await PermissionsAndroid.request(permission)) === PermissionsAndroid.RESULTS.GRANTED;
-}
-
-function callKind(streamId: string, conversations: readonly { id: string; kind: "direct" | "group" }[], channels: readonly { id: string }[]): CallKind {
-  const conversation = conversations.find((item) => item.id === streamId);
-  if (conversation) return conversation.kind;
-  return channels.some((item) => item.id === streamId) ? "voice" : "direct";
-}
-
-async function retryCallLifecycle(operation: () => Promise<void>): Promise<void> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      await operation();
-      return;
-    } catch (error) {
-      if (attempt === 2) {
-        recordDiagnostic("warn", "call", "Call lifecycle acknowledgement failed", { errorName: error instanceof Error ? error.name.slice(0, 80) : "UnknownError" });
-        return;
-      }
-      await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 250 : 1_000));
-    }
-  }
-}
-
-/** Prevent an unavailable signaling or ICE path from leaving the call screen
- * indefinitely on "Connecting". Room cleanup in the caller remains the
- * single authority for audio focus, foreground service and server lifecycle. */
-function withCallSetupTimeout<T>(operation: Promise<T>, timeoutMs: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error("CALL_CONNECTION_TIMEOUT")), timeoutMs);
-    void operation.then(
-      (value) => { clearTimeout(timeout); resolve(value); },
-      (error) => { clearTimeout(timeout); reject(error); },
-    );
-  });
-}
-
-export function canPublishSource(room: Room, source: Track.Source): boolean {
-  if (source === Track.Source.Unknown) return false;
-  return mayPublishSource(room.localParticipant.permissions, source);
 }

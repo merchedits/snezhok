@@ -145,6 +145,58 @@ export async function sendExpoPush(
   throw new PushGatewayError(ticket?.message ?? code ?? "Expo rejected the push notification", isRetryableExpoError(code), code);
 }
 
+export interface ExpoBatchTicketResult {
+  ok: boolean;
+  ticketId: string | null;
+  error?: PushGatewayError;
+}
+
+/** Sends up to 100 Expo push notifications in one HTTP request instead of
+ *  serial 1-by-1 calls, preserving exact per-target ticket/error mapping. */
+export async function sendExpoPushBatch(
+  messages: ExpoPushMessage[],
+  fetchImplementation: typeof fetch = fetch,
+): Promise<ExpoBatchTicketResult[]> {
+  if (!messages.length) return [];
+  if (messages.length === 1) {
+    const first = messages[0]!;
+    const { to, ...rest } = first;
+    try {
+      const ticketId = await sendExpoPush(to, rest, fetchImplementation);
+      return [{ ok: true, ticketId }];
+    } catch (error) {
+      return [{
+        ok: false,
+        ticketId: null,
+        error: error instanceof PushGatewayError ? error : new PushGatewayError(error instanceof Error ? error.message : "Push failed", true),
+      }];
+    }
+  }
+  const response = await fetchImplementation(EXPO_PUSH_URL, {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify(messages),
+    signal: AbortSignal.timeout(10_000),
+  }).catch((error: unknown) => {
+    throw new PushGatewayError(error instanceof Error ? error.message : "Expo push batch request failed", true);
+  });
+  if (!response.ok) {
+    throw new PushGatewayError(`Expo push gateway returned ${response.status}`, response.status === 429 || response.status >= 500, `HTTP_${response.status}`);
+  }
+  const result = await response.json() as { data?: Array<{ status?: string; id?: string; message?: string; details?: { error?: string } }> };
+  const tickets = Array.isArray(result.data) ? result.data : [];
+  return messages.map((_msg, index) => {
+    const ticket = tickets[index];
+    if (ticket?.status === "ok") return { ok: true, ticketId: typeof ticket.id === "string" ? ticket.id : null };
+    const code = ticket?.details?.error;
+    return {
+      ok: false,
+      ticketId: null,
+      error: new PushGatewayError(ticket?.message ?? code ?? "Expo rejected the push notification", isRetryableExpoError(code), code),
+    };
+  });
+}
+
 export async function fetchExpoReceipts(ticketIds: string[], fetchImplementation: typeof fetch = fetch): Promise<Record<string, ExpoReceipt>> {
   if (!ticketIds.length) return {};
   const response = await fetchImplementation(EXPO_RECEIPTS_URL, {

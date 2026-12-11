@@ -167,6 +167,36 @@ export async function terminateServerCalls(client: DbClient, serverId: string, r
   return terminateChannelCalls(client, channels.rows.map((channel) => channel.id), reason);
 }
 
+/** Surgical per-member revocation: removes ONLY the affected user from active
+ *  server voice channels without disconnecting unrelated participants. */
+export async function revokeServerMemberCalls(
+  client: DbClient,
+  serverId: string,
+  userId: string,
+  reason: CallEndReason,
+): Promise<StoredEvent[]> {
+  const activeCalls = await client.query<ActiveCallRow>(
+    `SELECT call.id,call.stream_id,call.stream_kind,call.livekit_room,call.answered_by
+     FROM call_sessions call
+     JOIN channels channel ON channel.id=call.stream_id
+     WHERE call.stream_kind='channel' AND channel.server_id=$1 AND call.ended_at IS NULL`,
+    [serverId],
+  );
+  const events: StoredEvent[] = [];
+  for (const call of activeCalls.rows) {
+    const stillAllowed = await participantStillAuthorized(client, call, userId);
+    if (stillAllowed) continue;
+    await enqueueParticipantRevocation(client, call.id, call.livekit_room, userId, reason);
+    await client.query(
+      "UPDATE call_participant_presence SET left_at=now() WHERE call_session_id=$1 AND user_id=$2 AND left_at IS NULL",
+      [call.id, userId],
+    );
+    const event = await rosterEvent(client, call);
+    if (event) events.push(event);
+  }
+  return events;
+}
+
 export async function terminateChannelCalls(client: DbClient, channelIds: string[], reason: CallEndReason): Promise<StoredEvent[]> {
   if (!channelIds.length) return [];
   const calls = await client.query<ActiveCallRow>(
@@ -184,15 +214,15 @@ export async function terminateChannelCalls(client: DbClient, channelIds: string
 }
 
 export async function recordParticipantJoined(roomName: string, identity: string): Promise<void> {
-  await transaction(async (client) => {
+  const event = await transaction(async (client) => {
     const call = (await client.query<ActiveCallRow & { ended_at: Date | null }>(
       `SELECT id,stream_id,stream_kind,livekit_room,answered_by,ended_at FROM call_sessions WHERE livekit_room=$1 FOR UPDATE`,
       [roomName],
     )).rows[0];
-    if (!call) return;
+    if (!call) return null;
     if (!UUID.test(identity) || call.ended_at || !await participantStillAuthorized(client, call, identity)) {
       await enqueueParticipantRevocation(client, call.id, roomName, identity, call.ended_at ? "call-ended" : "access-revoked");
-      return;
+      return null;
     }
     await client.query("UPDATE call_sessions SET first_participant_joined_at=coalesce(first_participant_joined_at,now()) WHERE id=$1", [call.id]);
     await client.query(
@@ -200,17 +230,28 @@ export async function recordParticipantJoined(roomName: string, identity: string
        ON CONFLICT(call_session_id,user_id) DO UPDATE SET last_joined_at=now(),left_at=NULL,join_count=call_participant_presence.join_count+1`,
       [call.id, identity],
     );
+    return call.stream_kind === "channel" ? rosterEvent(client, call) : null;
   });
+  if (event) publishStoredEvent(event);
 }
 
 export async function recordParticipantLeft(roomName: string, identity: string): Promise<void> {
   if (!UUID.test(identity)) return;
-  await pool.query(
-    `UPDATE call_participant_presence presence SET left_at=now()
-     FROM call_sessions call WHERE presence.call_session_id=call.id AND call.livekit_room=$1 AND presence.user_id=$2`,
-    [roomName, identity],
-  );
-  await pool.query("UPDATE call_sessions SET last_participant_left_at=now() WHERE livekit_room=$1", [roomName]);
+  const event = await transaction(async (client) => {
+    const call = (await client.query<ActiveCallRow & { ended_at: Date | null }>(
+      "SELECT id,stream_id,stream_kind,livekit_room,answered_by,ended_at FROM call_sessions WHERE livekit_room=$1",
+      [roomName],
+    )).rows[0];
+    await client.query(
+      `UPDATE call_participant_presence presence SET left_at=now()
+       FROM call_sessions call WHERE presence.call_session_id=call.id AND call.livekit_room=$1 AND presence.user_id=$2`,
+      [roomName, identity],
+    );
+    await client.query("UPDATE call_sessions SET last_participant_left_at=now() WHERE livekit_room=$1", [roomName]);
+    if (!call || call.ended_at || call.stream_kind !== "channel") return null;
+    return rosterEvent(client, call);
+  });
+  if (event) publishStoredEvent(event);
 }
 
 export async function endCallFromRoom(roomName: string, reason: CallEndReason = "room-finished"): Promise<void> {
@@ -286,17 +327,22 @@ export function requestCallMediaDrain(log: MaintenanceLog): void {
   });
 }
 
-export function startCallMediaControlWorker(log: MaintenanceLog): () => void {
+export function startCallMediaControlWorker(log: MaintenanceLog): (() => void) & { stop: () => void; wake: () => void } {
   let stopped = false;
   let active = false;
+  let pendingWake = false;
   let ticks = 0;
   const run = async () => {
-    if (stopped || active) return;
+    if (stopped) return;
+    if (active) { pendingWake = true; return; }
     active = true;
     try {
-      ticks += 1;
-      if (ticks === 1 || ticks % 5 === 0) await expirePhantomCallSessions();
-      await drainCallMediaCommands(log);
+      do {
+        pendingWake = false;
+        ticks += 1;
+        if (ticks === 1 || ticks % 5 === 0) await expirePhantomCallSessions();
+        await drainCallMediaCommands(log);
+      } while (pendingWake && !stopped);
     } catch (error) {
       log.error({ code: sanitizedMediaErrorCode(error) }, "call media-control maintenance failed");
     } finally {
@@ -306,7 +352,9 @@ export function startCallMediaControlWorker(log: MaintenanceLog): () => void {
   const timer = setInterval(() => void run(), 1_000);
   timer.unref();
   void run();
-  return () => { stopped = true; clearInterval(timer); };
+  const stop = () => { stopped = true; clearInterval(timer); };
+  const wake = () => { if (!stopped) void run(); };
+  return Object.assign(stop, { stop, wake });
 }
 
 async function claimCommand(): Promise<MediaCommandRow | null> {
@@ -361,5 +409,34 @@ async function endedEvent(client: DbClient, call: ActiveCallRow, reason: CallEnd
     endedAt: endedAt.getTime(),
     answeredByIds: call.answered_by,
     reason,
+  });
+}
+
+async function rosterEvent(client: DbClient, call: ActiveCallRow): Promise<StoredEvent | null> {
+  const access: StreamAccess = {
+    streamId: call.stream_id,
+    streamKind: call.stream_kind,
+    serverId: null,
+    memberRole: "owner",
+    channelKind: "voice",
+    serverPermissions: [],
+  };
+  if (call.stream_kind === "channel") {
+    access.serverId = (await client.query<{ server_id: string }>("SELECT server_id FROM channels WHERE id=$1", [call.stream_id])).rows[0]?.server_id ?? null;
+  }
+  const [recipients, participants] = await Promise.all([
+    streamRecipients(access, client),
+    client.query<{ user_id: string }>(
+      "SELECT user_id FROM call_participant_presence WHERE call_session_id=$1 AND left_at IS NULL ORDER BY last_joined_at ASC",
+      [call.id],
+    ),
+  ]);
+  if (!recipients.length) return null;
+  return storeEvent(client, recipients, "call:updated", {
+    roomId: call.id,
+    state: "started",
+    participantIds: participants.rows.map((r) => r.user_id),
+    streamId: call.stream_id,
+    streamKind: call.stream_kind,
   });
 }

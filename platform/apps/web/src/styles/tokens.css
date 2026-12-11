@@ -1,0 +1,153 @@
+@font-face {
+  font-family: Onest;
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("../fonts/onest-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: Onest;
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("../fonts/onest-cyrillic.woff2") format("woff2");
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: Unbounded;
+  font-style: normal;
+  font-weight: 400 900;
+  font-display: swap;
+  src: url("../fonts/unbounded-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: Unbounded;
+  font-style: normal;
+  font-weight: 400 900;
+  font-display: swap;
+  src: url("../fonts/unbounded-cyrillic.woff2") format("woff2");
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+
+:root {
+  color-scheme: light;
+  --canvas-bg: light-dark(#EAE6F3, #0E0E0E);
+  --page: light-dark(#F5F3F9, #141414);
+  --paper: light-dark(#FAF9FC, #171717);
+  --surface: light-dark(#FFFFFF, #212121);
+  --surface-elevated: light-dark(#FFFFFF, #2B2B2B);
+  --surface-subtle: light-dark(#F4F4F5, #2C2C2C);
+  --ink: light-dark(#111111, #FFFFFF);
+  --muted: light-dark(#63696E, #AAAAAA);
+  --line: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.08));
+  --field-border: light-dark(rgba(0, 0, 0, 0.34), rgba(255, 255, 255, 0.35));
+  --hover: light-dark(rgba(0, 0, 0, 0.045), rgba(255, 255, 255, 0.06));
+  --selected: #6C50CB;
+  --action: light-dark(#6549C9, #AA97FF);
+  --action-hover: light-dark(#5234B4, #C4B7FF);
+  --action-soft: light-dark(rgba(123, 97, 255, 0.12), rgba(135, 116, 225, 0.16));
+  --action-fill: #6C50CB;
+  --action-fill-hover: #5C40B4;
+  --on-action: #FFFFFF;
+  --incoming: var(--surface);
+  --outgoing: linear-gradient(140deg, light-dark(#EFE8FF, #6A4FBF), light-dark(#EFE8FF, #5A439F));
+  --outgoing-ink: light-dark(#111111, #FFFFFF);
+  --outgoing-meta: light-dark(#54456E, rgba(255, 255, 255, 0.86));
+  --outgoing-check: light-dark(#5B40BC, rgba(255, 255, 255, 0.9));
+  --outgoing-quote: light-dark(rgba(123, 97, 255, 0.12), rgba(255, 255, 255, 0.14));
+  --outgoing-quote-ink: light-dark(#5234B4, #FFFFFF);
+  --hero: light-dark(#E9DFFF, #30264D);
+  --wallpaper-ink: light-dark(rgba(118, 106, 200, 0.19), rgba(135, 116, 225, 0.26));
+  --date-pill-bg: light-dark(rgba(30, 26, 42, 0.65), rgba(0, 0, 0, 0.65));
+  --online-ink: light-dark(#187849, #4AD991);
+  --online-fill: light-dark(rgba(31, 157, 99, 0.12), rgba(74, 217, 145, 0.14));
+  --warning-ink: light-dark(#674510, #FFD166);
+  --warning-fill: light-dark(#FFF0CA, #3B3120);
+  --danger-ink: light-dark(#A5253C, #FF7F7B);
+  --danger-fill: light-dark(#FDE5EB, #462727);
+  --danger-solid: light-dark(#B1283C, #C93632);
+  --on-danger: #FFFFFF;
+  --shade: light-dark(rgba(25, 19, 38, 0.42), rgba(0, 0, 0, 0.72));
+  --glass-surface: light-dark(rgba(255, 255, 255, 0.88), rgba(33, 33, 33, 0.88));
+  --glass-border: light-dark(rgba(0, 0, 0, 0.07), rgba(255, 255, 255, 0.09));
+  --float-shadow: 0 12px 40px rgba(0, 0, 0, 0.24);
+  --panel-shadow: 0 2px 14px rgba(0, 0, 0, 0.16);
+  --pill-shadow: light-dark(0 4px 20px rgba(0, 0, 0, 0.09), 0 6px 26px rgba(0, 0, 0, 0.34));
+  --avatar-peach: #F9DBCD;
+  --avatar-mint: #DFF4E8;
+  --avatar-blue: #DFECFA;
+  --avatar-ink: #251D30;
+
+  --body-font: Onest, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
+  --title-font: Unbounded, Onest, system-ui, sans-serif;
+  --radius-chip: 8px;
+  --radius-control: 14px;
+  --radius-bubble: 18px;
+  --radius-corner: 5px;
+  --radius-panel: 20px;
+  --radius-shell: 28px;
+  --control-size: 44px;
+  --icon-size: 22px;
+  --transition-quick: 150ms;
+  --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-slide: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --dur-fast: 150ms;
+  --dur-med: 220ms;
+  --dur-panel: 300ms;
+
+  --font-scale: 1;
+  --bubble-radius: var(--radius-bubble);
+  --rail-width: 64px;
+  --sidebar-width: clamp(260px, var(--sidebar-custom-width, clamp(340px, 26vw, 420px)), min(560px, 48vw));
+  --shell-gutter: 12px;
+  --chat-gutter: 16px;
+  --chat-col-max: 740px;
+  --chat-col-width: min(100% - 2 * var(--chat-gutter), var(--chat-col-max));
+
+  font-family: var(--body-font);
+  font-size: calc(16px * var(--font-scale));
+  line-height: 1.45;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+:root[data-theme="dark"] { color-scheme: dark; }
+:root[data-theme="system"] { color-scheme: light dark; }
+
+:root[data-contrast="high"] {
+  --line: light-dark(#675A73, #AAA3B5);
+  --field-border: var(--ink);
+  --glass-surface: var(--surface);
+  --glass-border: var(--field-border);
+  --muted: var(--ink);
+  --outgoing-meta: var(--outgoing-ink);
+}
+
+/* Fallback color tokens for Safari <17.5 / older browsers lacking CSS light-dark(). */
+@supports not (color: light-dark(white, black)) {
+  :root {
+    --canvas-bg: #EAE6F3; --page: #F5F3F9; --paper: #FAF9FC;
+    --surface: #FFFFFF; --surface-elevated: #FFFFFF; --surface-subtle: #F4F4F5;
+    --ink: #111111; --muted: #63696E; --line: rgba(0, 0, 0, 0.08);
+    --field-border: rgba(0, 0, 0, 0.34); --hover: rgba(0, 0, 0, 0.045);
+    --action: #6549C9; --action-hover: #5234B4; --action-soft: rgba(123, 97, 255, 0.12);
+    --outgoing: linear-gradient(140deg, #EFE8FF, #EFE8FF);
+    --outgoing-ink: #111111; --outgoing-meta: #54456E; --outgoing-check: #5B40BC;
+    --hero: #E9DFFF; --glass-surface: rgba(255, 255, 255, 0.88);
+    --glass-border: rgba(0, 0, 0, 0.07); --shade: rgba(25, 19, 38, 0.42);
+  }
+  :root[data-theme="dark"] {
+    --canvas-bg: #0E0E0E; --page: #141414; --paper: #171717;
+    --surface: #212121; --surface-elevated: #2B2B2B; --surface-subtle: #2C2C2C;
+    --ink: #FFFFFF; --muted: #AAAAAA; --line: rgba(255, 255, 255, 0.08);
+    --field-border: rgba(255, 255, 255, 0.35); --hover: rgba(255, 255, 255, 0.06);
+    --action: #AA97FF; --action-hover: #C4B7FF; --action-soft: rgba(135, 116, 225, 0.16);
+    --outgoing: linear-gradient(140deg, #6A4FBF, #5A439F);
+    --outgoing-ink: #FFFFFF; --outgoing-meta: rgba(255, 255, 255, 0.86); --outgoing-check: rgba(255, 255, 255, 0.9);
+    --hero: #30264D; --glass-surface: rgba(33, 33, 33, 0.88);
+    --glass-border: rgba(255, 255, 255, 0.09); --shade: rgba(0, 0, 0, 0.72);
+  }
+}

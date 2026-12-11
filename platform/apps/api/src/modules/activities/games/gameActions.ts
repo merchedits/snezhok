@@ -18,13 +18,33 @@ import type { DbClient } from "../../../db/pool.js";
 import { conflict } from "../../../lib/errors.js";
 import type { ActionResult, ActivityCommandInput, ActivityRow } from "../activityModel.js";
 
+/** Pre-computes CPU-heavy deterministic Pool Box2D physics OUTSIDE a DB transaction
+ *  so 1,920 physics steps never hold a PostgreSQL connection or row lock. */
+export function precomputePoolMove(
+  activity: Pick<ActivityRow, "type" | "result">,
+  userId: string,
+  action: ActivityCommandInput["action"],
+  payload: Record<string, unknown>,
+): ActionResult | null {
+  if (activity.type !== "pool" || action !== "game-move") return null;
+  const state = engine(() => parseGameState(activity.result));
+  if (state.kind !== "pool") return null;
+  const next = applyPublicMove(state, userId, payload);
+  return gameResult(next, next.status === "completed");
+}
+
 export async function mutateGame(
   client: DbClient,
   activity: ActivityRow,
   userId: string,
   action: ActivityCommandInput["action"],
   payload: Record<string, unknown>,
+  precomputed?: ActionResult | null,
 ): Promise<ActionResult> {
+  if (precomputed && activity.type === "pool" && action === "game-move") {
+    if (precomputed.completed) await markPlayers(client, activity.id, "completed");
+    return precomputed;
+  }
   const state = engine(() => parseGameState(activity.result));
   if (state.kind !== activity.type) throw conflict("Stored game state does not match this activity");
   if (action === "game-rematch") return rematch(client, activity.id, state, userId);

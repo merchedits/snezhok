@@ -27,4 +27,5 @@ export interface OutputVariant {
   height: number | null;
   durationMs: number | null;
   waveform: number[] | null;
+  thumbHash?: string | null;
 }

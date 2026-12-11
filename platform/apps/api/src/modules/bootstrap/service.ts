@@ -2,6 +2,7 @@ import type { BootstrapPayload, ChannelCategory, ChannelSummary, ConversationSum
 import type { DbClient } from "../../db/pool.js";
 import { pool, readSnapshot } from "../../db/pool.js";
 import { currentCursor } from "../realtime/events.js";
+import { getLivePresence } from "../realtime/socket.js";
 import { listFriends } from "../friends/service.js";
 import { defaultSettings } from "../settings/defaults.js";
 import { findUser, mapContactUser, mapUser, publicUserSelect, type PublicUserRow } from "../users/queries.js";
@@ -17,17 +18,26 @@ export async function bootstrap(userId: string): Promise<BootstrapPayload> {
     const policy = await effectiveMemberPolicy(userId, client);
     const conversations = await conversationSummaries(userId, client);
     const serverData = policy.capabilities.servers ? await serverSummaries(userId, client) : { servers: [], categories: [], channels: [] };
-    const friends = await listFriends(userId, client);
+    const friends = (await listFriends(userId, client)).map((entry) => ({
+      ...entry,
+      user: entry.relationship === "blocked" ? entry.user : {
+        ...entry.user,
+        presence: getLivePresence(entry.user.id, entry.user.lastSeenAt > 0),
+      },
+    }));
     const settingsResult = await client.query<{ settings: typeof defaultSettings }>("SELECT settings FROM user_settings WHERE user_id=$1", [userId]);
     const isAdmin = (await client.query<{ is_admin: boolean }>("SELECT is_admin FROM users WHERE id=$1", [userId])).rows[0]?.is_admin ?? false;
     const eventCursor = await currentCursor(userId, client);
     const contacts = new Map(friends.filter((entry) => entry.relationship === "friend").map((entry) => [entry.user.id, entry.user]));
+    const meSummary = { ...mapContactUser(me), presence: getLivePresence(userId, true) === "offline" ? "online" as const : getLivePresence(userId, true), isAdmin };
     const privateConversations = conversations.map((conversation) => ({
       ...conversation,
-      participants: conversation.participants.map((participant) => participant.id === userId ? mapContactUser(me) : contacts.get(participant.id) ?? participant),
+      participants: conversation.participants.map((participant) => participant.id === userId
+        ? meSummary
+        : contacts.get(participant.id) ?? { ...participant, presence: getLivePresence(participant.id, true) }),
     }));
     return {
-      me: { ...mapContactUser(me), isAdmin }, conversations: privateConversations, servers: serverData.servers, categories: serverData.categories,
+      me: meSummary, conversations: privateConversations, servers: serverData.servers, categories: serverData.categories,
       channels: serverData.channels, friends, settings: { ...defaultSettings, ...(settingsResult.rows[0]?.settings ?? {}) }, eventCursor,
       capabilities: policy.capabilities,
     };
@@ -37,7 +47,16 @@ export async function bootstrap(userId: string): Promise<BootstrapPayload> {
 export async function conversationSummary(userId: string, conversationId: string, client: Pick<DbClient, "query"> = pool): Promise<ConversationSummary> {
   const summary = (await loadConversationSummaries(userId, client, [conversationId]))[0];
   if (!summary) throw new Error("Conversation not found");
-  return summary;
+  return {
+    ...summary,
+    participants: summary.participants.map((participant) => {
+      if (participant.id === userId) {
+        const selfPresence = getLivePresence(userId, true);
+        return { ...participant, presence: selfPresence === "offline" ? "online" as const : selfPresence };
+      }
+      return { ...participant, presence: getLivePresence(participant.id, true) };
+    }),
+  };
 }
 
 type ConversationBaseRow = {
@@ -191,8 +210,27 @@ async function serverSummaries(userId: string, client: DbClient) {
          AND m.sequence>coalesce((SELECT last_read_sequence FROM read_states WHERE user_id=$1 AND stream_kind='channel' AND stream_id=ch.id),0)
          AND NOT EXISTS (SELECT 1 FROM hidden_messages hm WHERE hm.user_id=$1 AND hm.message_id=m.id)) mention_count
      FROM channels ch WHERE ch.server_id=ANY($2::uuid[]) AND ch.id=ANY($3::uuid[]) ORDER BY ch.server_id,ch.position`, [userId, ids, visibleChannelIds]);
+  const voiceChannelIds = channelRows.rows.filter((row) => row.kind === "voice").map((row) => row.id);
+  const connectedByChannel = new Map<string, ReturnType<typeof mapUser>[]>();
+  if (voiceChannelIds.length) {
+    const rosterRows = await client.query<PublicUserRow & { stream_id: string }>(
+      `SELECT DISTINCT cs.stream_id, ${publicUserSelect}
+       FROM call_sessions cs
+       JOIN call_participant_presence cpp ON cpp.call_session_id=cs.id AND cpp.left_at IS NULL
+       JOIN users u ON u.id=cpp.user_id AND u.deleted_at IS NULL
+       WHERE cs.stream_kind='channel' AND cs.stream_id=ANY($1::uuid[]) AND cs.ended_at IS NULL
+       ORDER BY cs.stream_id, u.display_name`,
+      [voiceChannelIds],
+    );
+    for (const row of rosterRows.rows) {
+      const list = connectedByChannel.get(row.stream_id) ?? [];
+      list.push({ ...mapUser(row), presence: getLivePresence(row.id, true) === "offline" ? "online" : getLivePresence(row.id, true) });
+      connectedByChannel.set(row.stream_id, list);
+    }
+  }
   const channels: ChannelSummary[] = channelRows.rows.map((row) => ({ id: row.id, serverId: row.server_id, categoryId: row.category_id, kind: row.kind,
-    name: row.name, topic: row.topic, position: row.position, unreadCount: row.unread_count, mentionCount: row.mention_count, connectedMembers: [] }));
+    name: row.name, topic: row.topic, position: row.position, unreadCount: row.unread_count, mentionCount: row.mention_count,
+    connectedMembers: connectedByChannel.get(row.id) ?? [] }));
   return { servers, categories, channels };
 }
 

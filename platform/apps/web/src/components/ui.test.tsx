@@ -6,7 +6,7 @@ describe("shared UI primitives", () => {
   it("renders deterministic initials and presence semantics", () => {
     render(<Avatar name="Ada Lovelace" color="#123456" presence="online" />);
     expect(screen.getByLabelText("Ada Lovelace")).toHaveTextContent("AD");
-    expect(screen.getByLabelText("online")).toBeInTheDocument();
+    expect(screen.getByLabelText("В сети")).toBeInTheDocument();
   });
 
   it("exposes toggle state as an accessible switch", () => {

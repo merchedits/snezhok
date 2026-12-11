@@ -1,0 +1,25 @@
+{
+  "name": "Снежок",
+  "short_name": "Снежок",
+  "description": "Приватный мессенджер со звонками, видео и демонстрацией экрана",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#6C50CB",
+  "background_color": "#171220",
+  "lang": "ru",
+  "icons": [
+    {
+      "src": "app-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "app-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

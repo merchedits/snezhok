@@ -1,0 +1,14 @@
+{
+  "name": "@snezhok/desktop",
+  "version": "3.0.0",
+  "license": "GPL-3.0-or-later",
+  "private": true,
+  "scripts": {
+    "dev": "cargo tauri dev",
+    "test": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "clippy": "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
+    "check:windows": "cargo xwin check --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc",
+    "build:windows": "npm run build --workspace=@snezhok/web && cargo tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis",
+    "build:windows:exe": "npm run build --workspace=@snezhok/web && cargo xwin build --manifest-path src-tauri/Cargo.toml --release --target x86_64-pc-windows-msvc"
+  }
+}

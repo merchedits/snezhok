@@ -1,6 +1,8 @@
 import type { BootstrapPayload, Id, Message, MessagePreview } from "@snezhok/contracts";
 
+import { desktop } from "../lib/desktopBridge.js";
 import { productCapabilities } from "../config/productCapabilities.js";
+import { errorCopy } from "../lib/i18n.js";
 import { RequestError } from "../lib/api.js";
 
 export interface StreamSelection { kind: "conversation" | "channel"; id: Id }
@@ -23,18 +25,67 @@ export function writeCache(key: string, value: unknown) {
 
 export function cachedBootstrap(): BootstrapPayload | null {
   const payload = parseCache<BootstrapPayload>(BOOTSTRAP_CACHE);
-  return payload && localStorage.getItem(OWNER_CACHE) === payload.me.id ? payload : null;
+  if (!payload || typeof payload.me?.id !== "string" || payload.me.id !== parseOwner() ||
+    !Array.isArray(payload.conversations) || !Array.isArray(payload.channels) || !Array.isArray(payload.servers) ||
+    !Array.isArray(payload.categories) || !Array.isArray(payload.friends) || !payload.settings ||
+    !Number.isSafeInteger(payload.eventCursor)) return null;
+  // Older snapshots deliberately keep the last verified server checkpoint.
+  return payload;
 }
 
+let pendingBootstrapPayload: BootstrapPayload | null = null;
+let bootstrapFlushTimer: number | null = null;
+let lastBootstrapWriteAt = 0;
+let lastBootstrapOwnerId: string | null = null;
+
 export function cacheBootstrap(payload: BootstrapPayload): void {
-  writeCache(BOOTSTRAP_CACHE, payload);
-  localStorage.setItem(OWNER_CACHE, payload.me.id);
+  setCachedOwner(payload.me.id);
+  if (desktop.isDesktop()) {
+    void desktop.saveKv(payload.me.id, "bootstrap", payload);
+  }
+  const now = Date.now();
+  let cacheMissing = false;
+  try { cacheMissing = !localStorage.getItem(BOOTSTRAP_CACHE); } catch { cacheMissing = false; }
+  if (typeof window === "undefined" || cacheMissing || lastBootstrapOwnerId !== payload.me.id || now - lastBootstrapWriteAt >= 400) {
+    lastBootstrapWriteAt = now;
+    lastBootstrapOwnerId = payload.me.id;
+    pendingBootstrapPayload = null;
+    if (bootstrapFlushTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(bootstrapFlushTimer);
+      bootstrapFlushTimer = null;
+    }
+    writeCache(BOOTSTRAP_CACHE, payload);
+    return;
+  }
+  pendingBootstrapPayload = payload;
+  if (bootstrapFlushTimer !== null) return;
+  bootstrapFlushTimer = window.setTimeout(() => {
+    bootstrapFlushTimer = null;
+    if (pendingBootstrapPayload) {
+      lastBootstrapWriteAt = Date.now();
+      lastBootstrapOwnerId = pendingBootstrapPayload.me.id;
+      writeCache(BOOTSTRAP_CACHE, pendingBootstrapPayload);
+      pendingBootstrapPayload = null;
+    }
+  }, 400);
 }
 
 export function cacheSelection(selection: StreamSelection): void { writeCache(SELECTION_CACHE, selection); }
-export function cachedOwnerId(): string | null { return localStorage.getItem(OWNER_CACHE) ?? parseCache<BootstrapPayload>(BOOTSTRAP_CACHE)?.me.id ?? null; }
-export function setCachedOwner(ownerId: string): void { localStorage.setItem(OWNER_CACHE, ownerId); }
+function parseOwner(): string | null {
+  try { return localStorage.getItem(OWNER_CACHE); } catch { return null; }
+}
+export function cachedOwnerId(): string | null { return parseOwner() ?? parseCache<BootstrapPayload>(BOOTSTRAP_CACHE)?.me?.id ?? null; }
+export function setCachedOwner(ownerId: string): void {
+  try { localStorage.setItem(OWNER_CACHE, ownerId); } catch { /* Browser cache unavailable. */ }
+}
 export function clearCachedSession(options: { preserveOwner?: boolean } = {}): void {
+  pendingBootstrapPayload = null;
+  lastBootstrapWriteAt = 0;
+  lastBootstrapOwnerId = null;
+  if (bootstrapFlushTimer !== null && typeof window !== "undefined") {
+    window.clearTimeout(bootstrapFlushTimer);
+    bootstrapFlushTimer = null;
+  }
   localStorage.removeItem(BOOTSTRAP_CACHE);
   localStorage.removeItem(SELECTION_CACHE);
   if (!options.preserveOwner) localStorage.removeItem(OWNER_CACHE);
@@ -67,7 +118,9 @@ export function mergeMessages(messages: readonly Message[]): Message[] {
     let winner = incoming;
     for (const index of matches) {
       const previous = rows[index]!;
-      if ((winner.pending || winner.failed) && !previous.pending && !previous.failed) winner = previous;
+      if (((winner.pending || winner.failed) && !previous.pending && !previous.failed) ||
+        (winner.id === previous.id && ((previous.revision ?? 0) > (winner.revision ?? 0) ||
+          (previous.deletedAt && !winner.deletedAt)))) winner = previous;
       byId.delete(previous.id);
       const previousKey = clientKey(previous);
       if (previousKey) byClientId.delete(previousKey);
@@ -92,9 +145,7 @@ export function toPreview(message: Message): MessagePreview {
 }
 
 export function userMessage(error: unknown): string {
-  if (error instanceof RequestError) return error.message;
-  if (error instanceof Error) return error.message;
-  return "Request failed. Retry.";
+  return errorCopy(error, "Request failed. Retry.");
 }
 
 export function isPermanentOutboxFailure(error: unknown): boolean {

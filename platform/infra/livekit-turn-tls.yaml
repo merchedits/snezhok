@@ -25,7 +25,7 @@ turn:
   cert_file: /etc/livekit/tls/fullchain.pem
   key_file: /etc/livekit/tls/privkey.pem
   relay_range_start: 40000
-  relay_range_end: 40007
+  relay_range_end: 41999
   ttl_seconds: 300
   allow_restricted_peer_cidrs:
     - 192.168.2.0/24
@@ -36,8 +36,10 @@ room:
   auto_create: false
   enabled_codecs:
     - mime: audio/opus
-    - mime: video/VP8
+    - mime: video/AV1
+    - mime: video/VP9
     - mime: video/H264
+    - mime: video/VP8
 
 webhook:
   urls:

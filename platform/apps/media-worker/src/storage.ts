@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, readFileSync } from "node:fs";
 import { constants } from "node:fs";
-import { copyFile, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { config } from "./config.js";
@@ -37,9 +37,21 @@ export async function commitOutput(source: string) {
   const storageKey = `objects/${checksum.slice(0, 2)}/${checksum}-${id}`;
   const target = objectPath(storageKey);
   await mkdir(path.dirname(target), { recursive: true });
-  try { await copyFile(source, target, constants.COPYFILE_EXCL); } catch (error) {
-    const exists = await stat(target).then((entry) => entry.isFile()).catch(() => false);
-    if (!exists) throw error;
+  // Prefer O(1) atomic rename on the same filesystem instead of copying media
+  // output bytes; fall back to COPYFILE_EXCL only across filesystem boundaries.
+  try {
+    await rename(source, target);
+  } catch (renameError) {
+    const code = (renameError as NodeJS.ErrnoException)?.code;
+    if (code === "EXDEV") {
+      try { await copyFile(source, target, constants.COPYFILE_EXCL); } catch (copyError) {
+        const exists = await stat(target).then((entry) => entry.isFile()).catch(() => false);
+        if (!exists) throw copyError;
+      }
+    } else {
+      const exists = await stat(target).then((entry) => entry.isFile()).catch(() => false);
+      if (!exists) throw renameError;
+    }
   }
   const info = await stat(target);
   if (!info.isFile() || info.size !== sourceInfo.size) throw new Error("Committed media output does not match the processed file");
@@ -50,8 +62,23 @@ export async function removeCommittedOutput(storageKey: string) {
   await rm(objectPath(storageKey), { force: true });
 }
 
+/** Reads Linux MemAvailable (which includes reclaimable page cache) instead of
+ *  os.freemem() (MemFree), preventing false memory stalls under normal OS caching. */
+export function availableMemoryMb(): number {
+  if (process.platform === "linux") {
+    try {
+      const meminfo = readFileSync("/proc/meminfo", "utf8");
+      const match = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(meminfo);
+      if (match?.[1]) return Number(match[1]) / 1024;
+    } catch {
+      // Fall back to os.freemem() below if /proc/meminfo is unavailable.
+    }
+  }
+  return os.freemem() / 1024 / 1024;
+}
+
 export function hostHasCapacity() {
-  const freeMb = os.freemem() / 1024 / 1024;
+  const freeMb = availableMemoryMb();
   const loadPerCpu = os.loadavg()[0]! / Math.max(1, os.cpus().length);
   return freeMb >= config.MIN_FREE_MEMORY_MB && loadPerCpu <= config.MAX_LOAD_PER_CPU;
 }

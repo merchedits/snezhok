@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="360" viewBox="0 0 360 360" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+  <g transform="translate(54 58) rotate(-12)">
+    <path d="M0-18v36m-15.6-27 31.2 18m-31.2 0 31.2-18M-5-14l5 5 5-5m-10 28 5-5 5 5m-19-20 1 7-7 2m34-3-1 7 7 2m-34-3 1-7-7-2m34 3-1-7 7-2"/>
+  </g>
+  <g transform="translate(188 42) rotate(12)">
+    <path d="M0-13c1 8 5 12 13 13C5 1 1 5 0 13-1 5-5 1-13 0-5-1-1-5 0-13Z"/>
+  </g>
+  <g transform="translate(302 88) rotate(12)">
+    <path d="M-17 2v-15l11 7a22 22 0 0 1 12 0l11-7V2c0 8-7 13-17 13S-17 10-17 2Z"/>
+    <path d="M-8 3h1m14 0h1M-3 8h6m-3 0v2m-17-3-5-1m39 1 5-1"/>
+  </g>
+  <g transform="translate(112 141) rotate(-14)">
+    <path d="M-15-6h24v9a9 9 0 0 1-9 9h-6a9 9 0 0 1-9-9Zm24 1h4a5 5 0 0 1 0 10H9m-26 12h30M-7-10c-4-4 3-5 0-9m8 9c-4-4 3-5 0-9"/>
+  </g>
+  <g transform="translate(225 147) rotate(-16)">
+    <path d="M-15-7a6 6 0 0 1 6-6h18a6 6 0 0 1 6 6v10a6 6 0 0 1-6 6H0l-8 6V9h-1a6 6 0 0 1-6-6Z"/>
+    <path d="M-6-2h1m4 0h1m4 0h1"/>
+  </g>
+  <g transform="translate(38 235) rotate(-18)">
+    <path d="M-16 4V0a16 16 0 0 1 32 0v4M-16 3h4a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3h-3a4 4 0 0 1-4-4V7a4 4 0 0 1 3-4Zm32 0h-4a3 3 0 0 0-3 3v6a3 3 0 0 0 3 3h3a4 4 0 0 0 4-4V7a4 4 0 0 0-3-4Z"/>
+  </g>
+  <g transform="translate(172 235) rotate(18)">
+    <path d="m-14 0 29-13L8 15 0 6l-7 5V3Zm7 3 22-16L0 6"/>
+  </g>
+  <g transform="translate(299 210) rotate(-18)">
+    <path d="M2-15A15 15 0 1 0 15 7 13 13 0 0 1 2-15Z"/>
+    <path d="M12-11v8m-4-4h8"/>
+  </g>
+  <g transform="translate(102 312) rotate(12)">
+    <path d="M0 12-12 1C-20-8-6-16 0-7 6-16 20-8 12 1Z"/>
+  </g>
+  <g transform="translate(237 289) rotate(-8)">
+    <path d="M0-14v28m-12-21 24 14m-24 0 24-14M-4-10l4 4 4-4m-8 20 4-4 4 4"/>
+  </g>
+  <g transform="translate(319 318) rotate(15)">
+    <path d="M-3 9v-22l13-3v21M-3-8l13-3"/>
+    <ellipse cx="-8" cy="9" rx="5" ry="3"/>
+    <ellipse cx="5" cy="5" rx="5" ry="3"/>
+  </g>
+  <path d="M20 140v8m-4-4h8m112-71v8m-4-4h8m195 71v8m-4-4h8M67 196h.1m196 42h.1M157 174h.1m35 145v8m-4-4h8m118-51h.1M18 324h.1m239-277h.1"/>
+</svg>

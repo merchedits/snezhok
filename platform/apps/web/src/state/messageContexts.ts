@@ -1,14 +1,14 @@
-import { createContext, useContext } from "react";
-import type { AppContextValue } from "./AppContext.js";
+import { useAppActions } from "./AppContext.js";
+import { useAppState } from "./store.js";
 
-export type MessageActionsValue = Pick<AppContextValue,
-  "retryMessage" | "setReplyingTo" | "setEditing" | "reactToMessage" | "togglePin" | "deleteMessage" | "announce"
-> & { meId: string | null };
-export const MessageActionsContext = createContext<MessageActionsValue | null>(null);
-export const TypingContext = createContext<string[]>([]);
+const NO_TYPING: string[] = [];
+
+/** Subscribes only to static AppActions context — zero Zustand selector runs
+ *  across mounted MessageRows on typing, presence, or unrelated store ticks. */
 export function useMessageActions() {
-  const value = useContext(MessageActionsContext);
-  if (!value) throw new Error("Message actions require AppProvider");
-  return value;
+  return useAppActions();
 }
-export function useTypingUserIds() { return useContext(TypingContext); }
+
+export function useTypingUserIds() {
+  return useAppState(({ selection, typingByStream }) => selection ? typingByStream[selection.id] ?? NO_TYPING : NO_TYPING);
+}

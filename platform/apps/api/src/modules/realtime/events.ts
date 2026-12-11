@@ -27,6 +27,7 @@ export async function storeEvent<Name extends EventName>(client: DbClient, recip
   const uniqueRecipients = [...new Set(recipients)];
   const event: StoredEvent = { id: newId(), name, payload: typeof payload === "function" ? null : payload, recipients: uniqueRecipients, cursors: {} };
   await client.query("INSERT INTO events(id,name,payload) VALUES ($1,$2,$3)", [event.id, event.name, event.payload ?? {}]);
+  const pushEligible = event.name === "message:created" || event.name === "call:updated";
   if (uniqueRecipients.length) {
     const deliveries = uniqueRecipients.map((userId) => {
       const recipientPayload = typeof payload === "function" ? payload(userId) : payload;
@@ -46,11 +47,14 @@ export async function storeEvent<Name extends EventName>(client: DbClient, recip
          ON CONFLICT(user_id,event_id) DO NOTHING
        )
        SELECT user_id::text,cursor::text FROM inserted`,
-      [event.id, JSON.stringify(deliveries), event.name, event.name === "message:created" || event.name === "call:updated"],
+      [event.id, JSON.stringify(deliveries), event.name, pushEligible],
     );
     for (const row of inserted.rows) event.cursors[row.user_id] = Number(row.cursor);
   }
   await client.query("SELECT pg_notify('snezhok_events',$1)", [event.id]);
+  if (pushEligible && uniqueRecipients.length) {
+    await client.query("SELECT pg_notify('snezhok_jobs','push')");
+  }
   return event;
 }
 

@@ -70,9 +70,16 @@ export function startReliabilityMaintenance(log: MaintenanceLog): () => void {
         new Set(active.rows.map((row) => row.temp_key)),
         Date.now() - 48 * 60 * 60 * 1_000,
       );
-      const liveObjects = await pool.query<{ storage_key: string }>("SELECT storage_key FROM blobs");
+      // Check candidate stale object files in 200-key batches against PostgreSQL
+      // instead of loading the entire blobs table into worker RAM.
       const untrackedObjectFiles = await removeUntrackedObjectFiles(
-        new Set(liveObjects.rows.map((row) => row.storage_key)),
+        async (keys) => {
+          const present = await pool.query<{ storage_key: string }>(
+            "SELECT storage_key FROM blobs WHERE storage_key = ANY($1::text[])",
+            [keys],
+          );
+          return new Set(present.rows.map((row) => row.storage_key));
+        },
         Date.now() - 48 * 60 * 60 * 1_000,
       );
       log.info({ ...result, objectKeys: result.objectKeys.length, temporaryKeys: result.temporaryKeys.length, untrackedTemporaryFiles, untrackedObjectFiles }, "reliability maintenance completed");

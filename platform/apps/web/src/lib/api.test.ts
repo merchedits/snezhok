@@ -24,6 +24,24 @@ describe("API boundary", () => {
     expect(init.credentials).toBe("include");
   });
 
+  it("sends the requested delete scope and distinguishes hide receipts from deleted messages", async () => {
+    const streamId = "550e8400-e29b-41d4-a716-446655440001";
+    const user = { id, username: "lina", displayName: "Lina", avatarUrl: null, avatarColor: "#a989ea", bio: "", statusText: "", presence: "online", lastSeenAt: 0 };
+    const deleted = {
+      id, streamId, streamKind: "conversation", sequence: 42, sender: user, kind: "text", text: "",
+      attachments: [], reactions: [], replyTo: null, createdAt: 1, deletedAt: 2, editedAt: null, pinnedAt: null,
+    };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ hidden: { id, streamId } }))
+      .mockResolvedValueOnce(jsonResponse({ message: deleted }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(api.deleteMessage(id, "me")).resolves.toEqual({ hidden: { id, streamId } });
+    await expect(api.deleteMessage(id, "everyone")).resolves.toEqual({ message: deleted });
+    expect(fetchMock).toHaveBeenNthCalledWith(1, expect.stringMatching(/\/messages\/.*\?scope=me$/), expect.objectContaining({ method: "DELETE" }));
+    expect(fetchMock).toHaveBeenNthCalledWith(2, expect.stringMatching(/\/messages\/.*\?scope=everyone$/), expect.objectContaining({ method: "DELETE" }));
+  });
+
   it("uploads resumable raw chunks using server offsets", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(jsonResponse({ uploadId: id, upload: { id, offset: 0, chunkBytes: 4, expiresAt: Date.now() + 60_000 } }))
@@ -73,6 +91,24 @@ describe("API boundary", () => {
     expect(String(fetchMock.mock.calls[1]?.[0])).not.toContain("kind=");
   });
 
+  it("uses the global user search and live privacy endpoints", async () => {
+    const privacy = { directMessages: "everyone", groupInvites: "contacts", profilePhotos: "nobody" };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ users: [] }))
+      .mockResolvedValueOnce(jsonResponse({ privacy }))
+      .mockResolvedValueOnce(jsonResponse({ privacy: { ...privacy, directMessages: "nobody" } }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(api.searchUsers("@snow user")).resolves.toEqual({ users: [] });
+    await expect(api.privacy.get()).resolves.toEqual({ privacy });
+    await expect(api.privacy.update({ directMessages: "nobody" })).resolves.toEqual({
+      privacy: { ...privacy, directMessages: "nobody" },
+    });
+    expect(fetchMock.mock.calls[0]?.[0]).toMatch(/\/users\/search\?q=snow\+user$/);
+    expect(fetchMock.mock.calls[1]?.[0]).toMatch(/\/users\/me\/privacy$/);
+    expect(fetchMock.mock.calls[2]?.[1]).toMatchObject({ method: "PATCH", body: '{"directMessages":"nobody"}' });
+  });
+
   it("uses live account, unblock, and server-member management routes", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(jsonResponse({ success: true }))
@@ -80,16 +116,46 @@ describe("API boundary", () => {
       .mockResolvedValueOnce(jsonResponse({ members: [] }));
     vi.stubGlobal("fetch", fetchMock);
 
-    await api.deleteAccount("secret");
+    await api.deleteAccount({ password: "secret", confirmation: "DELETE" });
     await api.unblockUser(id);
     await api.serverMembers(id);
 
     expect(fetchMock.mock.calls[0]?.[0]).toMatch(/\/users\/me$/);
     expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: "DELETE" });
-    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ password: "secret" });
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ password: "secret", confirmation: "DELETE" });
     expect(fetchMock.mock.calls[1]?.[0]).toMatch(/\/friends\/.*\/block$/);
     expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({ method: "DELETE" });
     expect(fetchMock.mock.calls[2]?.[0]).toMatch(/\/servers\/.*\/members$/);
+  });
+
+  it("joins only the expected call and declines it using the durable ID", async () => {
+    const credentials = { callId: id, roomName: "call-room", url: "wss://voice.example", token: "token", canEnd: true };
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse(credentials)).mockResolvedValueOnce(jsonResponse({ accepted: true }))
+      .mockResolvedValueOnce(jsonResponse(credentials));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(api.callToken(id, { video: true, expectedCallId: id })).resolves.toEqual(credentials);
+    await expect(api.declineCall(id)).resolves.toEqual({ accepted: true });
+    await api.callToken(id, { video: false });
+    expect(fetchMock.mock.calls[0]?.[0]).toMatch(/\/calls\/token$/);
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: "POST" });
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ streamId: id, expectedCallId: id });
+    expect(fetchMock.mock.calls[1]?.[0]).toMatch(/\/calls\/.*\/decline$/);
+    expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({ method: "POST" });
+    expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toEqual({ streamId: id });
+  });
+
+  it("publishes an uploaded profile photo and revokes only other sessions", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({ profile: { user: { id }, photos: [] } }))
+      .mockResolvedValueOnce(jsonResponse({ revoked: 2 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(api.addProfilePhoto(id)).resolves.toMatchObject({ profile: { user: { id } } });
+    await expect(api.settings.revokeOtherSessions()).resolves.toEqual({ revoked: 2 });
+    expect(fetchMock.mock.calls[0]?.[0]).toMatch(/\/users\/me\/profile-photos$/);
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: "POST" });
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ attachmentId: id });
+    expect(fetchMock.mock.calls[1]?.[0]).toMatch(/\/auth\/sessions\/revoke-others$/);
+    expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({ method: "POST" });
   });
 
   it("notifies the server when leaving or ending a call", async () => {

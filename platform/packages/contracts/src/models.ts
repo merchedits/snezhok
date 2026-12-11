@@ -67,10 +67,12 @@ export interface UserProfile {
   photos: ProfilePhoto[];
 }
 
+export type ClientPlatform = "web" | "android" | "windows" | "desktop" | "ios";
+
 export interface SessionDevice {
   id: Id;
   label: string;
-  platform: "web" | "android";
+  platform: ClientPlatform;
   ipAddress: string;
   lastUsedAt: Timestamp;
   current: boolean;
@@ -219,6 +221,8 @@ export interface Attachment {
   checksum: string;
   /** Optimized derivative checksum; the top-level checksum remains the original for compatibility. */
   primaryChecksum?: string;
+  /** Compact inline ThumbHash base64 micro-preview for zero-latency blur placeholders. */
+  thumbHash?: string | null;
   /** Audio envelope; null while the media worker is still processing. */
   waveform?: number[] | null;
   /** Explicit server-side processing state. Optional only for 3.x cached payload compatibility. */

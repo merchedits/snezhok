@@ -1,0 +1,127 @@
+{
+  "me": {
+    "id": "15f8fcd5-c952-41bf-9dd4-e2e4f2dbd3c2",
+    "username": "alina",
+    "displayName": "Алина",
+    "avatarUrl": null,
+    "avatarColor": "#6437F5",
+    "bio": "",
+    "statusText": "",
+    "presence": "online",
+    "lastSeenAt": 1760000000000,
+    "isAdmin": false
+  },
+  "conversations": [
+    {
+      "id": "1e3a3f1e-72b4-4046-a1fe-98a740ff2b5e",
+      "kind": "direct",
+      "title": "Лёша",
+      "avatarUrl": null,
+      "participants": [
+        {
+          "id": "15f8fcd5-c952-41bf-9dd4-e2e4f2dbd3c2",
+          "username": "alina",
+          "displayName": "Алина",
+          "avatarUrl": null,
+          "avatarColor": "#6437F5",
+          "bio": "",
+          "statusText": "",
+          "presence": "online",
+          "lastSeenAt": 1760000000000
+        },
+        {
+          "id": "a4f92af5-bbe7-4f0b-a55d-d53c8e3a21ce",
+          "username": "lesha",
+          "displayName": "Лёша",
+          "avatarUrl": null,
+          "avatarColor": "#FF7EA8",
+          "bio": "",
+          "statusText": "",
+          "presence": "offline",
+          "lastSeenAt": 1760000000000
+        }
+      ],
+      "lastMessage": {
+        "id": "814b50ff-fb7a-4bcc-b729-defd3e47b600",
+        "senderId": "15f8fcd5-c952-41bf-9dd4-e2e4f2dbd3c2",
+        "senderName": "Алина",
+        "text": "Привет!",
+        "kind": "media",
+        "createdAt": 1760000000200
+      },
+      "unreadCount": 0,
+      "mentionCount": 0,
+      "muted": false,
+      "pinned": false,
+      "archived": false,
+      "saved": false,
+      "updatedAt": 1760000000200
+    }
+  ],
+  "servers": [],
+  "categories": [],
+  "channels": [],
+  "friends": [
+    {
+      "user": {
+        "id": "a4f92af5-bbe7-4f0b-a55d-d53c8e3a21ce",
+        "username": "lesha",
+        "displayName": "Лёша",
+        "avatarUrl": null,
+        "avatarColor": "#FF7EA8",
+        "bio": "",
+        "statusText": "",
+        "presence": "offline",
+        "lastSeenAt": 1760000000000
+      },
+      "relationship": "friend"
+    }
+  ],
+  "settings": {
+    "theme": "system",
+    "accent": "blue",
+    "fontScale": 1,
+    "density": "comfortable",
+    "bubbleRadius": 16,
+    "reducedMotion": false,
+    "highContrast": false,
+    "language": "ru",
+    "readReceipts": true,
+    "showLastSeen": true,
+    "stripMediaLocation": true,
+    "defaultUploadQuality": "auto",
+    "autoDownloadWifi": true,
+    "autoDownloadMobile": false,
+    "noiseSuppression": "standard",
+    "echoCancellation": true,
+    "autoGainControl": true,
+    "microphoneMode": "phone",
+    "callAudioRoute": "auto",
+    "callQuality": "auto",
+    "screenShareQuality": "auto",
+    "pushToTalk": false,
+    "cooperativeMatureContent": false,
+    "quietHoursStart": null,
+    "quietHoursEnd": null,
+    "quietHoursDays": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ]
+  },
+  "eventCursor": 101,
+  "capabilities": {
+    "schemaVersion": 1,
+    "revision": 2,
+    "sourceRevision": "local",
+    "uploads": true,
+    "calls": true,
+    "activities": false,
+    "servers": false,
+    "maxUploadBytes": 104857600
+  }
+}

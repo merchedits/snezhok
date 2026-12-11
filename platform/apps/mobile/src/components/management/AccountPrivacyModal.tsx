@@ -15,6 +15,7 @@ import { useAppStore } from "../../store/useAppStore";
 import { Avatar } from "../Avatar";
 import { useAppDialog } from "../AppDialogProvider";
 import { ManagementEmpty, ManagementModal, ManagementRow, ManagementScroll, ManagementSection } from "./ManagementUi";
+import { PasswordSecurityCards } from "./PasswordSecurityCards";
 
 export type AccountPrivacyPage = "account" | "privacy";
 
@@ -108,6 +109,7 @@ export function AccountPrivacyModal({ visible, initialPage, onClose }: { visible
         />) : <ManagementEmpty text={pc("noSessions")} />}
         {sessions.some((session) => !session.current) ? <ManagementRow icon="log-out-outline" label={pc("revokeOthers")} destructive onPress={() => showDialog(pc("revokeOthers"), undefined, [{ text: pc("cancel"), style: "cancel" }, { text: pc("confirm"), style: "destructive", onPress: () => void run(async () => { await accountUseCases.revokeOtherSessions(); setSessions((items) => items.filter((item) => item.current)); }) }])} /> : null}
       </ManagementSection>
+      <PasswordSecurityCards busy={busy} onBusy={(action) => void run(action)} />
       <ManagementSection title={pc("deleteAccount")} footer={pc("deleteAccountWarning")}>
         <ManagementRow icon="trash-outline" label={pc("deleteAccount")} destructive onPress={() => setDeleting(true)} />
       </ManagementSection>

@@ -21,7 +21,23 @@ configured_revision=$(awk -F= '$1=="IMAGE_TAG" {print $2}' "$PLATFORM_ROOT/.env"
 
 for command in docker curl git node runuser setfacl systemctl; do command -v "$command" >/dev/null || { echo "required command missing: $command" >&2; exit 1; }; done
 docker compose version >/dev/null
-systemctl is-enabled --quiet snezhok-backup.timer || { echo "maintenance timers must be installed before deployment" >&2; exit 1; }
+
+compose_args=(--project-directory "$PLATFORM_ROOT" --file "$COMPOSE_FILE")
+if [[ -f /etc/snezhok/recovery-paused.compose.yml ]]; then
+  compose_args+=(--file /etc/snezhok/recovery-paused.compose.yml)
+fi
+if [[ -f /etc/snezhok/chat-subdomain.compose.yml ]]; then
+  compose_args+=(--file /etc/snezhok/chat-subdomain.compose.yml)
+fi
+
+recovery_paused=false
+if [[ -f /etc/snezhok/recovery-paused ]]; then
+  recovery_paused=true
+fi
+if ! $recovery_paused; then
+  systemctl is-enabled --quiet snezhok-backup.timer || { echo "maintenance timers must be installed before deployment" >&2; exit 1; }
+fi
+
 checkout_revision=$(git -c safe.directory="$PLATFORM_ROOT" -C "$PLATFORM_ROOT" rev-parse --verify HEAD)
 [[ "$checkout_revision" == "$REVISION" ]] || { echo "production checkout does not match the requested revision" >&2; exit 1; }
 [[ -z "$(GIT_OPTIONAL_LOCKS=0 git -c safe.directory="$PLATFORM_ROOT" -C "$PLATFORM_ROOT" status --porcelain --untracked-files=normal)" ]] \
@@ -53,14 +69,19 @@ maintenance_revision=$(awk -F= '$1=="SNEZHOK_SOURCE_REVISION" {print $2}' /etc/s
 [[ "$maintenance_revision" == "$current_revision" ]] \
   || { echo "maintenance provenance does not match the currently running release" >&2; exit 1; }
 
-echo "creating a synchronized encrypted pre-deployment recovery point"
-systemctl start snezhok-backup.service
-systemctl is-failed --quiet snezhok-backup.service && { echo "pre-deployment backup failed" >&2; exit 1; }
+predeploy_dump="/tmp/snezhok-predeploy-${current_revision}.dump"
+if $recovery_paused; then
+  echo "continuous recovery is paused; capturing lightweight pre-deployment PostgreSQL snapshot"
+  docker compose "${compose_args[@]}" exec -T postgres pg_dump -U snezhok -d snezhok --format=custom >"$predeploy_dump"
+else
+  echo "creating a synchronized encrypted pre-deployment recovery point"
+  systemctl start snezhok-backup.service
+  systemctl is-failed --quiet snezhok-backup.service && { echo "pre-deployment backup failed" >&2; exit 1; }
+fi
 
-# The first source-built LiveKit deployment replaces an upstream image name.
-# Preserve the exact running image under the current release tag so the normal
-# rollback path can restore it even across that one-time naming transition.
-current_livekit_container=$(docker compose --project-directory "$PLATFORM_ROOT" --file "$COMPOSE_FILE" ps --quiet livekit)
+# Preserve the exact running LiveKit image under the current release tag so the
+# normal rollback path can always restore it cleanly.
+current_livekit_container=$(docker compose "${compose_args[@]}" ps --quiet livekit)
 [[ -n "$current_livekit_container" ]] || { echo "running LiveKit container is missing" >&2; exit 1; }
 current_livekit_image_id=$(docker inspect --format '{{.Image}}' "$current_livekit_container")
 [[ "$current_livekit_image_id" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "running LiveKit image identity is invalid" >&2; exit 1; }
@@ -72,12 +93,20 @@ set_image_tag() {
   chmod 0600 "$PLATFORM_ROOT/.env"
   [[ "$(awk -F= '$1=="IMAGE_TAG" {print $2}' "$PLATFORM_ROOT/.env" | tail -1 | tr -d '\r')" == "$revision" ]]
 }
+
+web_dist_swapped=false
 deployment_succeeded=false
 rollback_tag() {
   if ! $deployment_succeeded; then
     set +e
+    if $web_dist_swapped && [[ -d /etc/snezhok/web-dist-root.prev ]]; then
+      rm -rf -- /etc/snezhok/web-dist-root.failed
+      mv -- /etc/snezhok/web-dist-root /etc/snezhok/web-dist-root.failed 2>/dev/null
+      mv -- /etc/snezhok/web-dist-root.prev /etc/snezhok/web-dist-root 2>/dev/null
+      rm -rf -- /etc/snezhok/web-dist-root.failed
+    fi
     set_image_tag "$current_revision"
-    docker compose --project-directory "$PLATFORM_ROOT" --file "$COMPOSE_FILE" \
+    docker compose "${compose_args[@]}" \
       up -d --no-build --no-deps --wait --wait-timeout 90 app job-worker media-worker livekit >/dev/null 2>&1
   fi
 }
@@ -96,11 +125,48 @@ docker build --network "$BUILD_NETWORK" --build-arg SOURCE_REVISION="$REVISION" 
   -t "snezhok-v3-livekit:$REVISION" -f apps/livekit/Dockerfile .
 "$SCRIPT_DIR/verify-production-images.sh" "$REVISION"
 
+# Sync root-path static frontend bundle for https://chat.merchedits.xyz/ when mounted.
+if [[ -d /etc/snezhok/web-dist-root ]]; then
+  echo "refreshing /etc/snezhok/web-dist-root from snezhok-v3-app:$REVISION"
+  tmp_container=$(docker create "snezhok-v3-app:$REVISION")
+  rm -rf -- /etc/snezhok/web-dist-root.next /etc/snezhok/web-dist-root.prev
+  mkdir -p /etc/snezhok/web-dist-root.next
+  if docker cp "$tmp_container:/app/apps/web/dist-root/." /etc/snezhok/web-dist-root.next; then
+    docker rm -f "$tmp_container" >/dev/null
+    chown -R merchedits:merchedits /etc/snezhok/web-dist-root.next
+    chmod -R a+rX /etc/snezhok/web-dist-root.next
+    mv -- /etc/snezhok/web-dist-root /etc/snezhok/web-dist-root.prev
+    mv -- /etc/snezhok/web-dist-root.next /etc/snezhok/web-dist-root
+    web_dist_swapped=true
+  else
+    docker rm -f "$tmp_container" >/dev/null || true
+    rm -rf -- /etc/snezhok/web-dist-root.next
+    echo "failed to extract /app/apps/web/dist-root from snezhok-v3-app:$REVISION" >&2
+    exit 1
+  fi
+fi
+
 echo "applying migrations, provisioning least-privilege roles, and waiting for health"
-docker compose --project-directory "$PLATFORM_ROOT" --file "$COMPOSE_FILE" up -d --wait --wait-timeout 180
+docker compose "${compose_args[@]}" up -d --wait --wait-timeout 180
 "$SCRIPT_DIR/verify-production-release.sh" "$REVISION"
-docker compose --project-directory "$PLATFORM_ROOT" --file "$COMPOSE_FILE" rm -f migrate db-provision >/dev/null
-SNEZHOK_SOURCE_REVISION="$REVISION" "$SCRIPT_DIR/install-maintenance.sh" "$REVISION" --enable
+docker compose "${compose_args[@]}" rm -f migrate db-provision >/dev/null
+if $recovery_paused; then
+  sed -i "s/^SNEZHOK_SOURCE_REVISION=.*/SNEZHOK_SOURCE_REVISION=$REVISION/" /etc/snezhok/maintenance.env
+  chmod 0600 /etc/snezhok/maintenance.env
+  rm -f -- "$predeploy_dump"
+  rm -rf -- /etc/snezhok/web-dist-root.prev
+else
+  SNEZHOK_SOURCE_REVISION="$REVISION" "$SCRIPT_DIR/install-maintenance.sh" "$REVISION" --enable
+  rm -rf -- /etc/snezhok/web-dist-root.prev
+fi
+
+# Reclaim older Snezhok release images while keeping current and previous revisions for rollback.
+for repo in snezhok-v3-app snezhok-v3-media-worker snezhok-v3-postgres snezhok-v3-livekit; do
+  while IFS= read -r tag; do
+    [[ -n "$tag" && "$tag" != "<none>" && "$tag" != "$REVISION" && "$tag" != "$current_revision" ]] || continue
+    docker image rm "$repo:$tag" >/dev/null 2>&1 || true
+  done < <(docker images --format '{{.Tag}}' "$repo")
+done
 
 deployment_succeeded=true
 trap - EXIT

@@ -1,16 +1,18 @@
 import pg from "pg";
 import { config } from "../config.js";
 
-const { Pool } = pg;
+const { Client, Pool } = pg;
+
+const dbConnectionOptions = config.DATABASE_HOST ? {
+  host: config.DATABASE_HOST,
+  port: config.DATABASE_PORT,
+  database: config.DATABASE_NAME,
+  user: config.DATABASE_USER,
+  password: config.DATABASE_PASSWORD,
+} : { connectionString: config.DATABASE_URL };
 
 export const pool = new Pool({
-  ...(config.DATABASE_HOST ? {
-    host: config.DATABASE_HOST,
-    port: config.DATABASE_PORT,
-    database: config.DATABASE_NAME,
-    user: config.DATABASE_USER,
-    password: config.DATABASE_PASSWORD,
-  } : { connectionString: config.DATABASE_URL }),
+  ...dbConnectionOptions,
   max: config.DATABASE_POOL_MAX,
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 5_000,
@@ -19,6 +21,18 @@ export const pool = new Pool({
   idle_in_transaction_session_timeout: config.DATABASE_IDLE_TRANSACTION_TIMEOUT_MS,
   application_name: "snezhok-api",
 });
+
+/** Dedicated non-pooled connection for PostgreSQL LISTEN/NOTIFY so realtime
+ *  listeners never occupy a slot in the request/transaction pool. */
+export async function createDedicatedListenerClient(applicationName = "snezhok-listener"): Promise<pg.Client> {
+  const client = new Client({
+    ...dbConnectionOptions,
+    connectionTimeoutMillis: 5_000,
+    application_name: applicationName,
+  });
+  await client.connect();
+  return client;
+}
 
 pool.on("error", (error) => console.error("Unexpected PostgreSQL pool error", error));
 

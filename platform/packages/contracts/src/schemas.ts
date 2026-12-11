@@ -44,11 +44,13 @@ export const usernameSchema = z
   .transform((value) => value.toLowerCase());
 export const emailSchema = z.string().trim().max(254, "Email address is too long").toLowerCase().pipe(z.email("Enter a valid email address"));
 
+export const clientPlatformSchema = z.enum(["web", "android", "windows", "desktop", "ios"]);
+
 export const loginSchema = z.object({
   username: usernameSchema,
   password: z.string().min(8, "Password must contain at least 8 characters").max(256, "Password must contain at most 256 characters"),
   deviceName: z.string().trim().min(1).max(80).default("Web browser"),
-  platform: z.enum(["web", "android"]).default("web"),
+  platform: clientPlatformSchema.default("web"),
 });
 
 export const registerSchema = loginSchema.extend({

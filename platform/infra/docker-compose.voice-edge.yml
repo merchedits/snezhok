@@ -1,0 +1,39 @@
+# Dedicated VPS Voice-Edge Deployment Template for Discord-Grade Calls
+# Deploy LiveKit SFU + TURN/TLS (port 443) on a low-jitter, symmetrical-uplink VPS
+# with 2,000+ TURN relay ports (40000-41999) and AV1/VP9/H264/Opus codecs.
+name: snezhok-voice-edge
+
+services:
+  livekit-edge:
+    build:
+      context: ..
+      dockerfile: apps/livekit/Dockerfile
+      args:
+        SOURCE_REVISION: ${IMAGE_TAG:?Set IMAGE_TAG to the exact 40-character public source revision}
+    image: snezhok-v3-livekit:${IMAGE_TAG:?Set IMAGE_TAG}
+    restart: unless-stopped
+    user: "65532:65532"
+    network_mode: host
+    command: ["--config", "/etc/livekit.yaml"]
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?Set LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET:?Set LIVEKIT_API_SECRET}"
+      LIVEKIT_WEBHOOK_API_KEY: ${LIVEKIT_API_KEY:?Set LIVEKIT_API_KEY}
+    volumes:
+      - ./livekit-turn-tls.yaml:/etc/livekit.yaml:ro
+      - /etc/snezhok/livekit-tls:/etc/livekit/tls:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    mem_limit: 1024m
+    cpus: 2.0
+    stop_grace_period: 60s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:7880/"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 3

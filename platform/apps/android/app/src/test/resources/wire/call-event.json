@@ -1,0 +1,17 @@
+{
+  "cursor": 107,
+  "name": "call:updated",
+  "payload": {
+    "roomId": "ca9220a4-32e9-4101-8864-ca3b9a7c3ca7",
+    "state": "started",
+    "participantIds": [
+      "a4f92af5-bbe7-4f0b-a55d-d53c8e3a21ce"
+    ],
+    "streamId": "1e3a3f1e-72b4-4046-a1fe-98a740ff2b5e",
+    "streamKind": "conversation",
+    "title": "Лёша",
+    "callerId": "a4f92af5-bbe7-4f0b-a55d-d53c8e3a21ce",
+    "callerName": "Лёша",
+    "startedAt": 1760000000300
+  }
+}

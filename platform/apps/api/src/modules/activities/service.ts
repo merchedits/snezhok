@@ -13,6 +13,7 @@ import { participantMayEditEntry, participantMaySubmit, selectionAfterEntryChang
 import { colorHuntBatchLimit, combinedRating, memoryRevealDate, normalizeGuess, parseDrawingStrokes, validSongUrl } from "./rules.js";
 import { getActivityView } from "./view.js";
 import { applyAction } from "./actions.js";
+import { precomputePoolMove } from "./games/gameActions.js";
 import type { ActionResult, ActivityCommandInput, ActivityCreateInput, ActivityRow } from "./activityModel.js";
 
 export async function createActivity(userId: string, conversationId: string, input: ActivityCreateInput) {
@@ -104,6 +105,16 @@ export async function createActivity(userId: string, conversationId: string, inp
 }
 
 export async function commandActivity(userId: string, activityId: string, input: ActivityCommandInput) {
+  // Pre-simulate CPU-heavy deterministic Pool Box2D physics OUTSIDE any DB
+  // transaction so 1,920 physics steps never pin a pool connection or row lock.
+  let precomputedPool: ActionResult | null = null;
+  if (input.action === "game-move") {
+    const preview = (await pool.query<ActivityRow>(activityRowSql("WHERE ca.id=$1"), [activityId])).rows[0];
+    if (preview && preview.type === "pool" && preview.state === "active" && Number(preview.revision) === input.expectedRevision) {
+      const isMember = (await pool.query("SELECT 1 FROM cooperative_activity_participants WHERE activity_id=$1 AND user_id=$2", [activityId, userId])).rowCount;
+      if (isMember) precomputedPool = precomputePoolMove(preview, userId, input.action, input.payload);
+    }
+  }
   const outcome = await transaction(async (client) => {
     const row = (await client.query<ActivityRow>(activityRowSql("WHERE ca.id=$1 FOR UPDATE"), [activityId])).rows[0];
     if (!row) throw notFound("Activity not found");
@@ -133,7 +144,7 @@ export async function commandActivity(userId: string, activityId: string, input:
       await client.query("UPDATE cooperative_activity_participants SET status='declined',updated_at=now() WHERE activity_id=$1 AND user_id=$2", [activityId, userId]);
       result = { state: "declined" };
     } else {
-      result = await applyAction(client, row, userId, input.action, input.payload);
+      result = await applyAction(client, row, userId, input.action, input.payload, precomputedPool);
     }
 
     const nextRevision = Number(row.revision) + 1;

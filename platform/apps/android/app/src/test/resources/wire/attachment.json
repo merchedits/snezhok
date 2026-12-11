@@ -1,0 +1,22 @@
+{
+  "id": "a532feb1-3c32-46db-baa9-16bfe02289bf",
+  "status": "ready",
+  "updatedAt": 1760000000200,
+  "attachment": {
+    "id": "a532feb1-3c32-46db-baa9-16bfe02289bf",
+    "ownerId": "15f8fcd5-c952-41bf-9dd4-e2e4f2dbd3c2",
+    "kind": "image",
+    "filename": "image.jpg",
+    "mimeType": "image/jpeg",
+    "bytes": 40332,
+    "width": 640,
+    "height": 480,
+    "durationMs": null,
+    "quality": "auto",
+    "url": "/api/v1/files/a532feb1-3c32-46db-baa9-16bfe02289bf",
+    "thumbnailUrl": "/api/v1/files/a532feb1-3c32-46db-baa9-16bfe02289bf?variant=thumb",
+    "checksum": "0000000000000000000000000000000000000000000000000000000000000000",
+    "status": "ready",
+    "updatedAt": 1760000000200
+  }
+}

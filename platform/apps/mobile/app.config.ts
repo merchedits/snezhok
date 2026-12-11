@@ -108,6 +108,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
       "android.permission.ACCESS_NETWORK_STATE",
       "android.permission.CAMERA",
       "android.permission.RECORD_AUDIO",
+      "android.permission.BLUETOOTH_CONNECT",
       "android.permission.POST_NOTIFICATIONS",
       "android.permission.FOREGROUND_SERVICE",
       "android.permission.FOREGROUND_SERVICE_DATA_SYNC",

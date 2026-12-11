@@ -30,7 +30,7 @@ services:
       - -c
       - maintenance_work_mem=32MB
       - -c
-      - max_connections=40
+      - max_connections=80
       - -c
       - archive_mode=on
       - -c
@@ -125,7 +125,7 @@ services:
       DATABASE_NAME: snezhok
       DATABASE_USER: snezhok_api
       DATABASE_PASSWORD: ${API_DATABASE_PASSWORD:?Set API_DATABASE_PASSWORD}
-      DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-5}
+      DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-15}
       RUN_MIGRATIONS: "false"
       SOURCE_REVISION: ${IMAGE_TAG:?Set IMAGE_TAG}
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
@@ -148,6 +148,12 @@ services:
       CALL_PHANTOM_TIMEOUT_SECONDS: ${CALL_PHANTOM_TIMEOUT_SECONDS:-120}
       ANDROID_APK_PATH: /app/releases/snezhok-current.apk
       ANDROID_RELEASE_MANIFEST_PATH: /app/releases/android-current.json
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-}
     volumes:
       - ./data-v3/storage:/app/data
       - ./runtime/releases:/app/releases:ro
@@ -191,7 +197,7 @@ services:
       DATABASE_NAME: snezhok
       DATABASE_USER: snezhok_api
       DATABASE_PASSWORD: ${API_DATABASE_PASSWORD:?Set API_DATABASE_PASSWORD}
-      DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-5}
+      DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-15}
       RUN_MIGRATIONS: "false"
       SOURCE_REVISION: ${IMAGE_TAG:?Set IMAGE_TAG}
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
@@ -309,7 +315,7 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=32m,mode=1777
-    mem_limit: 512m
+    mem_limit: 768m
     cpus: 2.0
     stop_grace_period: 60s
     security_opt:

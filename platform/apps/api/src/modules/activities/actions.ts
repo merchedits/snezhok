@@ -9,8 +9,15 @@ import type { ActionResult, ActivityCommandInput, ActivityRow, EntryRow } from "
 import { attachmentIdsFrom, objectValue, optionalInteger, optionalString, requiredId, requiredNumber, requiredString } from "./activityValidation.js";
 import { mutateGame } from "./games/gameActions.js";
 
-export async function applyAction(client: DbClient, activity: ActivityRow, userId: string, action: ActivityCommandInput["action"], payload: Record<string, unknown>): Promise<ActionResult> {
-  if (isGameKind(activity.type)) return mutateGame(client, activity, userId, action, payload);
+export async function applyAction(
+  client: DbClient,
+  activity: ActivityRow,
+  userId: string,
+  action: ActivityCommandInput["action"],
+  payload: Record<string, unknown>,
+  precomputed?: ActionResult | null,
+): Promise<ActionResult> {
+  if (isGameKind(activity.type)) return mutateGame(client, activity, userId, action, payload, precomputed);
   switch (activity.type) {
     case "question":
       return submitPair(client, activity, userId, action, "answer", {

@@ -32,7 +32,8 @@ ENV VITE_BASE_PATH=${PUBLIC_BASE_PATH}
 RUN npm run build --workspace=@snezhok/contracts \
   && npm run build --workspace=@snezhok/game-engine \
   && npm run build --workspace=@snezhok/api \
-  && npm run build --workspace=@snezhok/web
+  && npm run build --workspace=@snezhok/web \
+  && VITE_BASE_PATH=/ npm exec --workspace=@snezhok/web -- vite build --outDir dist-root
 
 FROM node:22.23.1-bookworm@sha256:5647be709086c696ff32edaaf1c70cd26d1da6ab2b39c32f3c7b4c4a31957e37 AS production-dependencies
 
@@ -87,6 +88,7 @@ COPY --chown=node:node --from=build /app/packages/game-engine/dist packages/game
 COPY --chown=node:node --from=build /app/apps/api/dist apps/api/dist
 COPY --chown=node:node --from=build /app/apps/api/migrations apps/api/migrations
 COPY --chown=node:node --from=build /app/apps/web/dist apps/web/dist
+COPY --chown=node:node --from=build /app/apps/web/dist-root apps/web/dist-root
 
 RUN mkdir -p /app/data \
   && chown node:node /app/data

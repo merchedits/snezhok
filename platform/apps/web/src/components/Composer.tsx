@@ -1,33 +1,33 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
-import { FileText, Image, Loader2, Paperclip, RefreshCw, Send, Smile, X } from "lucide-react";
+import { errorCopy, useT } from "../lib/i18n.js";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent } from "react";
+import { Loader2, Paperclip, Send, Smile, X } from "lucide-react";
 import type { Attachment, MessageKind, UploadQuality } from "@snezhok/contracts";
 import { api } from "../lib/api.js";
-import { attachmentKind, createObjectUrl, formatBytes, prepareMedia } from "../lib/media.js";
+import { attachmentKind, createObjectUrl, prepareMedia } from "../lib/media.js";
 import { loadDraft, saveDraft } from "../lib/offlineStore.js";
 import { getRealtimeSocket } from "../lib/realtime.js";
 import { useApp } from "../state/AppContext.js";
+import type { Sticker } from "../lib/stickers.js";
+import { ComposerAttachments, type AttachmentDraft } from "./ComposerAttachments.js";
+import { ComposerPicker } from "./ComposerPicker.js";
+import { useMessageLabel } from "./MessagePreviewText.js";
+import { useDismissPopover } from "./useDismissPopover.js";
 import { IconButton } from "./ui.js";
 import { RecordControl } from "./Recorder.js";
 
-interface AttachmentDraft {
-  id: string;
-  file: File;
-  kind: Attachment["kind"];
-  preview: string | null;
-  quality: UploadQuality;
-  progress: number;
-  status: "ready" | "processing" | "uploading" | "failed";
-  error: string | null;
-}
-
-const EMOJI = ["😀", "😂", "🥰", "👍", "❤️", "🎉", "🔥", "👀", "🙏", "🤝", "✨", "😢", "😮", "😡", "✅", "❄️"];
-
-export function Composer() {
-  const app = useApp();
+export function Composer({ droppedFiles }: { droppedFiles?: File[] } = {}) {
+  const t = useT();
+  const messageLabel = useMessageLabel();
+  const app = useApp("verified", "online", "bootstrap", "selection", "editing", "replyingTo", "setEditing", "setReplyingTo", "sendMessage", "editMessage", "announce", "editLatestMessage", "sendSticker");
   const [text, setText] = useState("");
+  const [editText, setEditText] = useState("");
   const [drafts, setDrafts] = useState<AttachmentDraft[]>([]);
   const [quality, setQuality] = useState<UploadQuality>(app.bootstrap?.settings.defaultUploadQuality || "auto");
-  const [emojiOpen, setEmojiOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerTab, setPickerTab] = useState<"stickers" | "emoji">("stickers");
+  const pickerAnchor = useRef<HTMLDivElement>(null);
+  const closePicker = useCallback(() => setPickerOpen(false), []);
+  useDismissPopover(pickerAnchor, pickerOpen, closePicker);
   const [sending, setSending] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -39,8 +39,12 @@ export function Composer() {
   const selection = app.selection;
 
   useEffect(() => {
+    if (app.replyingTo) textarea.current?.focus();
+  }, [app.replyingTo]);
+
+  useEffect(() => {
     if (!app.editing) return;
-    setText(app.editing.text);
+    setEditText(app.editing.text);
     textarea.current?.focus();
   }, [app.editing]);
 
@@ -52,6 +56,7 @@ export function Composer() {
     draftDirty.current = false;
     draftReady.current = false;
     setText("");
+    closePicker();
     if (key) void loadDraft(key).then((value) => {
       if (!active || generation !== draftGeneration.current || draftDirty.current) return;
       setText(value);
@@ -73,23 +78,31 @@ export function Composer() {
     if (selection) getRealtimeSocket().emit("typing:set", { streamId: selection.id, typing: false });
   }, [selection]);
 
-  const canSend = Boolean(text.trim() || drafts.length) && !sending;
+  const available = app.verified || !app.online;
+  const inputValue = app.editing ? editText : text;
+  const canSend = !sending && (app.editing
+    ? app.verified && app.online && Boolean(editText.trim())
+    : available && Boolean(text.trim() || drafts.length));
 
   const addFiles = (files: File[]) => {
     const next = files.slice(0, Math.max(0, 10 - drafts.length)).map((file): AttachmentDraft => {
       const kind = attachmentKind(file);
-      return {
-        id: crypto.randomUUID(),
-        file,
-        kind,
-        preview: kind === "image" || kind === "video" ? createObjectUrl(file).url : null,
-        quality: kind === "document" ? "original" : quality,
-        progress: 0,
-        status: "ready",
-        error: null,
-      };
+      return { id: crypto.randomUUID(), file, kind, preview: kind === "image" || kind === "video" ? createObjectUrl(file).url : null, quality: kind === "document" ? "original" : quality, progress: 0, status: "ready", error: null };
     });
     setDrafts((current) => [...current, ...next]);
+  };
+
+  useEffect(() => {
+    if (!droppedFiles?.length) return;
+    if (sending || app.editing) app.announce(t("Select a file while the composer is ready."));
+    else addFiles(droppedFiles);
+  }, [droppedFiles]);
+
+  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const images = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/"));
+    if (!images.length || sending || app.editing) return;
+    event.preventDefault();
+    addFiles(images);
   };
 
   const handleFiles = (event: ChangeEvent<HTMLInputElement>) => {
@@ -114,57 +127,48 @@ export function Composer() {
     const prepared = await prepareMedia(draft.file, draft.quality);
     updateDraft(draft.id, { status: "uploading" });
     try {
-      return await api.upload({
-        file: prepared,
-        kind: draft.kind,
-        quality: draft.quality,
-        stripLocation: app.bootstrap?.settings.stripMediaLocation ?? true,
-        onProgress: (progress) => updateDraft(draft.id, { progress }),
-      });
+      return await api.upload({ file: prepared, kind: draft.kind, quality: draft.quality, stripLocation: app.bootstrap?.settings.stripMediaLocation ?? true, onProgress: (progress) => updateDraft(draft.id, { progress }) });
     } catch (error) {
-      updateDraft(draft.id, { status: "failed", error: error instanceof Error ? error.message : "Upload failed." });
+      updateDraft(draft.id, { status: "failed", error: t(errorCopy(error, "Upload failed.")) });
       throw error;
     }
-  };
-
-  const restoreDraft = async () => {
-    const key = draftKey.current;
-    const generation = ++draftGeneration.current;
-    draftDirty.current = false;
-    draftReady.current = false;
-    const value = key ? await loadDraft(key) : "";
-    if (generation !== draftGeneration.current || draftDirty.current || draftKey.current !== key) return;
-    setText(value);
-    draftReady.current = true;
   };
 
   const submit = async () => {
     if (!canSend) return;
     if (app.editing) {
-      if (text.trim()) await app.editMessage(app.editing, text.trim());
-      await restoreDraft();
+      setSending(true);
+      try { await app.editMessage(app.editing, editText.trim()); }
+      finally { setSending(false); }
       return;
     }
+    const key = draftKey.current;
+    const generation = draftGeneration.current;
     setSending(true);
     try {
       const attachments = await Promise.all(drafts.map(uploadDraft));
+      if (generation !== draftGeneration.current || key !== draftKey.current) return;
       let kind: MessageKind = "text";
       if (attachments.length) kind = attachments.some((attachment) => ["image", "video"].includes(attachment.kind)) ? "media" : "file";
       await app.sendMessage({ text: text.trim(), kind, attachments });
       drafts.forEach((draft) => { if (draft.preview) URL.revokeObjectURL(draft.preview); });
       setDrafts([]);
       setText("");
-      if (draftKey.current) void saveDraft(draftKey.current, "");
-      setEmojiOpen(false);
+      if (key) void saveDraft(key, "");
+      closePicker();
       textarea.current?.focus();
     } catch {
-      app.announce("Upload failed. Retry.");
+      app.announce(t("Upload failed. Retry."));
     } finally {
       setSending(false);
     }
   };
 
   const onText = (value: string) => {
+    if (app.editing) {
+      setEditText(value);
+      return;
+    }
     draftDirty.current = true;
     draftReady.current = true;
     setText(value);
@@ -175,80 +179,110 @@ export function Composer() {
     typingTimer.current = window.setTimeout(() => socket.emit("typing:set", { streamId: selection.id, typing: false }), 1800);
   };
 
+  const cancelContext = () => {
+    app.setEditing(null);
+    app.setReplyingTo(null);
+  };
+
+  useEffect(() => {
+    const cancel = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || document.querySelector("[aria-modal=true]") ||
+        document.querySelector(".pins-drawer, .info-drawer, .navigation-shell.is-open")) return;
+      if (app.editing || app.replyingTo) { event.preventDefault(); cancelContext(); }
+    };
+    window.addEventListener("keydown", cancel);
+    return () => window.removeEventListener("keydown", cancel);
+  }, [app.editing, app.replyingTo]);
+
+  useLayoutEffect(() => {
+    const element = textarea.current;
+    if (!element) return;
+    if (typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("field-sizing", "content")) return;
+    element.style.height = "auto";
+    element.style.height = `${Math.min(140, Math.max(44, element.scrollHeight + 2))}px`;
+  }, [inputValue]);
+
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Escape" && (app.editing || app.replyingTo)) {
-      const wasEditing = Boolean(app.editing);
-      app.setEditing(null);
-      app.setReplyingTo(null);
-      setText(wasEditing && draftKey.current ? "" : text);
-      if (wasEditing && draftKey.current) {
-        void restoreDraft();
-      }
-      return;
-    }
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "ArrowUp" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey &&
+      !text && !drafts.length && !app.editing && !sending && app.verified && app.editLatestMessage()) {
+      event.preventDefault();
+    } else if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       void submit();
     }
   };
 
-  const recorded = async (file: File, kind: "voice" | "video-note") => {
+  const chooseSticker = async (sticker: Sticker) => {
+    if (sending || !app.online || !app.verified || app.editing) return;
     setSending(true);
-    try {
-      const attachment = await api.upload({
-        file,
-        kind: kind === "voice" ? "audio" : "video",
-        purpose: kind,
-        quality: "original",
-        stripLocation: true,
-      });
-      await app.sendMessage({ text: "", kind, attachments: [attachment] });
-    } catch {
-      app.announce("Recording upload failed. Retry.");
-    } finally {
-      setSending(false);
-    }
+    closePicker();
+    textarea.current?.focus();
+    try { await app.sendSticker(sticker); }
+    finally { setSending(false); }
   };
 
-  const qualityOptions: { value: UploadQuality; label: string }[] = [
-    { value: "data-saver", label: "Data saver" },
-    { value: "auto", label: "Auto" },
-    { value: "high", label: "High quality" },
-    { value: "original", label: "Original / file" },
-  ];
+  const insertEmoji = (emoji: string) => {
+    const input = textarea.current;
+    if (!input) return;
+    const start = input.selectionStart;
+    const end = input.selectionEnd;
+    const next = inputValue.slice(0, start) + emoji + inputValue.slice(end);
+    if (next.length > input.maxLength) return;
+    onText(next);
+    closePicker();
+    input.focus();
+    requestAnimationFrame(() => input.setSelectionRange(start + emoji.length, start + emoji.length));
+  };
+
+  const recorded = async (file: File, kind: "voice" | "video-note") => {
+    const generation = draftGeneration.current;
+    setSending(true);
+    try {
+      const attachment = await api.upload({ file, kind: kind === "voice" ? "audio" : "video", purpose: kind, quality: "original", stripLocation: true });
+      if (generation === draftGeneration.current) await app.sendMessage({ text: "", kind, attachments: [attachment] });
+    } catch { app.announce(t("Recording upload failed. Retry.")); }
+    finally { setSending(false); }
+  };
 
   return (
-    <div className="composer" onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); addFiles(Array.from(event.dataTransfer.files)); }}>
-      {(app.replyingTo || app.editing) && <div className="composer-context">
-        <span><strong>{app.editing ? "Editing message" : `Replying to ${app.replyingTo?.sender.displayName}`}</strong><small>{app.editing?.text || app.replyingTo?.text}</small></span>
-        <IconButton label="Cancel" onClick={() => { const wasEditing = Boolean(app.editing); app.setEditing(null); app.setReplyingTo(null); if (wasEditing) void restoreDraft(); }}><X /></IconButton>
-      </div>}
+    <div className="composer">
+      <div className="composer-pill">
+        {(app.replyingTo || app.editing) && <div className="composer-context">
+          <span><strong>{app.editing ? t("Editing message") : t("Replying to {name}", { name: app.replyingTo?.sender.displayName ?? "" })}</strong><small>{app.editing?.text || (app.replyingTo && messageLabel(app.replyingTo))}</small></span>
+          <IconButton label={t("Cancel")} onClick={cancelContext}><X /></IconButton>
+        </div>}
 
-      {drafts.length > 0 && <div className="attachment-tray">
-        <div className="attachment-tray-heading">
-          <strong>{drafts.length} {drafts.length === 1 ? "attachment" : "attachments"}</strong>
-          <label>Quality<select value={quality} onChange={(event) => {
-            const next = event.target.value as UploadQuality;
+        <ComposerAttachments
+          drafts={drafts}
+          quality={quality}
+          onQualityChange={(next) => {
             setQuality(next);
             setDrafts((current) => current.map((draft) => draft.kind === "document" ? draft : { ...draft, quality: next }));
-          }}>{qualityOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
-        </div>
-        <div className="attachment-drafts">{drafts.map((draft) => <div className={`attachment-draft is-${draft.status}`} key={draft.id}>
-          <div className="draft-preview">{draft.preview ? draft.kind === "image" ? <img src={draft.preview} alt="" /> : <video src={draft.preview} /> : draft.kind === "document" ? <FileText /> : <Image />}</div>
-          <span><strong>{draft.file.name}</strong><small>{formatBytes(draft.file.size)} · {draft.quality}</small>{draft.status !== "ready" && <progress max={100} value={draft.progress} />}{draft.error && <small className="error-text">{draft.error}</small>}</span>
-          {draft.status === "failed" ? <IconButton label="Retry" onClick={() => updateDraft(draft.id, { status: "ready", error: null })}><RefreshCw /></IconButton> : <IconButton label="Remove attachment" onClick={() => removeDraft(draft.id)}><X /></IconButton>}
-        </div>)}</div>
-      </div>}
+          }}
+          onRetry={(id) => updateDraft(id, { status: "ready", error: null })}
+          onRemove={removeDraft}
+        />
 
-      <div className="composer-row">
-        <input ref={fileInput} type="file" multiple hidden onChange={handleFiles} />
-        <IconButton label="Attach files" onClick={() => fileInput.current?.click()} disabled={sending}><Paperclip /></IconButton>
-        <textarea ref={textarea} rows={1} value={text} onChange={(event) => onText(event.target.value)} onKeyDown={onKeyDown} placeholder="Message" aria-label="Message" maxLength={16_000} />
-        <div className="emoji-anchor">
-          <IconButton label="Emoji" active={emojiOpen} onClick={() => setEmojiOpen(!emojiOpen)}><Smile /></IconButton>
-          {emojiOpen && <div className="emoji-picker" role="dialog" aria-label="Emoji"><header><strong>Recent</strong></header><div>{EMOJI.map((emoji) => <button key={emoji} onClick={() => { onText(text + emoji); textarea.current?.focus(); }}>{emoji}</button>)}</div></div>}
+        <div className="composer-row">
+          <input ref={fileInput} type="file" multiple hidden onChange={handleFiles} />
+          <IconButton label={t("Attach files")} className="attach-button" onClick={() => fileInput.current?.click()} disabled={sending || !app.verified || Boolean(app.editing)}><Paperclip /></IconButton>
+          <textarea ref={textarea} rows={1} value={inputValue} onChange={(event) => onText(event.target.value)} onKeyDown={onKeyDown} onPaste={handlePaste} placeholder={t("Message")} aria-label={t("Write a message")} maxLength={16_000} />
+          <div className="emoji-anchor" ref={pickerAnchor}>
+            <IconButton label={t("Stickers and emoji")} className="emoji-button" active={pickerOpen} aria-expanded={pickerOpen} onClick={() => setPickerOpen(!pickerOpen)}><Smile /></IconButton>
+            {pickerOpen && (
+              <ComposerPicker
+                tab={pickerTab}
+                onTabChange={setPickerTab}
+                online={app.online}
+                stickersDisabled={sending || !app.verified || !app.online || Boolean(app.editing)}
+                onSticker={(sticker) => void chooseSticker(sticker)}
+                onEmoji={insertEmoji}
+              />
+            )}
+          </div>
+          {inputValue.trim() || drafts.length > 0 || sending ? <IconButton key="send" label={t("Send message")} className="composer-action send-button" disabled={!canSend} onClick={() => void submit()}>{sending ? <Loader2 className="spin" /> : <Send />}</IconButton> : <RecordControl key="record" disabled={!app.verified || !app.online || Boolean(app.editing)} onRecorded={recorded} onError={app.announce} />}
         </div>
-        {canSend ? <IconButton label="Send message" className="send-button" disabled={sending} onClick={() => void submit()}>{sending ? <Loader2 className="spin" /> : <Send />}</IconButton> : <RecordControl disabled={sending} onRecorded={recorded} />}
       </div>
     </div>
   );

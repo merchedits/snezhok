@@ -1,0 +1,62 @@
+{
+  "cursor": 105,
+  "name": "message:created",
+  "payload": {
+    "id": "814b50ff-fb7a-4bcc-b729-defd3e47b600",
+    "revision": 3,
+    "clientId": "10432d7b-5c7b-46db-b9a2-1ce4e3903036",
+    "streamId": "1e3a3f1e-72b4-4046-a1fe-98a740ff2b5e",
+    "streamKind": "conversation",
+    "sequence": 23,
+    "sender": {
+      "id": "15f8fcd5-c952-41bf-9dd4-e2e4f2dbd3c2",
+      "username": "alina",
+      "displayName": "Алина",
+      "avatarUrl": null,
+      "avatarColor": "#6437F5",
+      "bio": "",
+      "statusText": "",
+      "presence": "online",
+      "lastSeenAt": 1760000000000
+    },
+    "kind": "media",
+    "text": "Привет!",
+    "replyTo": null,
+    "forwardedFrom": null,
+    "attachments": [
+      {
+        "id": "a532feb1-3c32-46db-baa9-16bfe02289bf",
+        "ownerId": "15f8fcd5-c952-41bf-9dd4-e2e4f2dbd3c2",
+        "kind": "image",
+        "filename": "image.jpg",
+        "mimeType": "image/jpeg",
+        "bytes": 40332,
+        "width": 640,
+        "height": 480,
+        "durationMs": null,
+        "quality": "auto",
+        "url": "/api/v1/files/a532feb1-3c32-46db-baa9-16bfe02289bf",
+        "thumbnailUrl": "/api/v1/files/a532feb1-3c32-46db-baa9-16bfe02289bf?variant=thumb",
+        "checksum": "0000000000000000000000000000000000000000000000000000000000000000",
+        "status": "ready",
+        "updatedAt": 1760000000200
+      }
+    ],
+    "reactions": [
+      {
+        "emoji": "👍",
+        "count": 1,
+        "reacted": false,
+        "userIds": [
+          "a4f92af5-bbe7-4f0b-a55d-d53c8e3a21ce"
+        ]
+      }
+    ],
+    "createdAt": 1760000000200,
+    "editedAt": null,
+    "deletedAt": null,
+    "pinnedAt": null,
+    "readByOthers": false,
+    "silent": false
+  }
+}

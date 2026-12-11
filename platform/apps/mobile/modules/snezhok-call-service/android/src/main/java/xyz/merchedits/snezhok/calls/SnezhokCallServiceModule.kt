@@ -47,7 +47,7 @@ class SnezhokCallServiceModule : Module() {
     Function("update") { title: String, body: String, videoEnabled: Boolean ->
       val context = applicationContext() ?: return@Function false
       try {
-        context.startService(serviceIntent(context, SnezhokCallForegroundService.ACTION_UPDATE, title, body, videoEnabled))
+        ContextCompat.startForegroundService(context, serviceIntent(context, SnezhokCallForegroundService.ACTION_UPDATE, title, body, videoEnabled))
         true
       } catch (_: RuntimeException) {
         false

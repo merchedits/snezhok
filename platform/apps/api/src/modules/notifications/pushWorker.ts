@@ -1,10 +1,11 @@
 import { pool, transaction } from "../../db/pool.js";
 import { incrementMetric } from "../../lib/metrics.js";
 import {
+  type ExpoPushMessage,
   fetchExpoReceipts,
   PushGatewayError,
   pushMessageForEvent,
-  sendExpoPush,
+  sendExpoPushBatch,
 } from "./push.js";
 
 interface WorkerLog {
@@ -47,19 +48,29 @@ const MAX_ATTEMPTS = 8;
  * Durable, restart-safe push delivery. PostgreSQL NOTIFY remains only a low
  * latency hint for connected sockets; this worker owns all external push I/O.
  */
-export function startPushDeliveryWorker(log: WorkerLog): () => void {
+export interface PushWorkerControl {
+  stop: () => void;
+  wake: () => void;
+}
+
+export function startPushDeliveryWorker(log: WorkerLog): (() => void) & PushWorkerControl {
   let stopped = false;
   let active = false;
+  let pendingWake = false;
   let ticks = 0;
   void recoverAbandonedClaims().catch((error) => log.error({ error }, "push claim recovery failed; worker poll will retry"));
 
   const poll = async () => {
-    if (stopped || active) return;
+    if (stopped) return;
+    if (active) { pendingWake = true; return; }
     active = true;
     try {
-      await expandPendingOutbox(log);
-      await deliverPendingTargets(log);
-      await finalizeExpandedOutbox();
+      do {
+        pendingWake = false;
+        await expandPendingOutbox(log);
+        await deliverPendingTargets(log);
+        await finalizeExpandedOutbox();
+      } while (pendingWake && !stopped);
       ticks += 1;
       if (ticks % 30 === 0) await checkPendingReceipts(log);
       if (ticks % 300 === 0) await recoverAbandonedClaims();
@@ -74,7 +85,9 @@ export function startPushDeliveryWorker(log: WorkerLog): () => void {
   const timer = setInterval(() => void poll(), 1_000);
   timer.unref();
   void poll();
-  return () => { stopped = true; clearInterval(timer); };
+  const stop = () => { stopped = true; clearInterval(timer); };
+  const wake = () => { if (!stopped) void poll(); };
+  return Object.assign(stop, { stop, wake });
 }
 
 async function expandPendingOutbox(log: WorkerLog): Promise<void> {
@@ -131,7 +144,7 @@ async function deliverPendingTargets(log: WorkerLog): Promise<void> {
      FROM (
        SELECT id FROM push_delivery_targets
        WHERE status='pending' AND available_at<=now()
-       ORDER BY available_at,id LIMIT 20 FOR UPDATE SKIP LOCKED
+       ORDER BY available_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
      ) ready
      WHERE target.id=ready.id
      RETURNING target.id::text,target.outbox_id::text,target.push_device_id,target.expo_push_token,target.attempts,
@@ -140,38 +153,74 @@ async function deliverPendingTargets(log: WorkerLog): Promise<void> {
        (SELECT outbox.payload FROM push_delivery_outbox outbox WHERE outbox.id=target.outbox_id) payload,
        coalesce((SELECT device.enabled FROM push_devices device WHERE device.id=target.push_device_id),false) device_enabled`,
   );
+  if (!claimed.rows.length) return;
+
+  // Deduplicate policy/message construction per outbox_id across multiple devices.
+  const messageCache = new Map<string, Omit<ExpoPushMessage, "to"> | null>();
+  const batch: Array<{ target: TargetRow; message: ExpoPushMessage }> = [];
+
   for (const target of claimed.rows) {
     try {
-      const message = target.device_enabled ? await pushMessageForEvent(target.user_id, target.event_name, target.payload) : null;
-      if (!message) {
+      if (!target.device_enabled || !/^(ExponentPushToken|ExpoPushToken)\[/.test(target.expo_push_token)) {
         await pool.query("UPDATE push_delivery_targets SET status='skipped',locked_at=NULL,last_error=NULL,updated_at=now() WHERE id=$1 AND status='processing'", [target.id]);
         incrementMetric("push.delivery.skipped");
         continue;
       }
-      const ticketId = await sendExpoPush(target.expo_push_token, message);
-      await transaction(async (client) => {
-        await client.query(
-          "UPDATE push_delivery_targets SET status='delivered',delivered_at=now(),locked_at=NULL,last_error=NULL,updated_at=now() WHERE id=$1 AND status='processing'",
-          [target.id],
-        );
-        if (ticketId) {
-          await client.query(
-            `INSERT INTO push_receipts(ticket_id,target_id,expo_push_token)
-             VALUES ($1,$2,$3) ON CONFLICT(ticket_id) DO NOTHING`,
-            [ticketId, target.id, target.expo_push_token],
-          );
-        }
-      });
-      incrementMetric("push.delivery.sent");
-    } catch (error) {
-      const gatewayError = error instanceof PushGatewayError ? error : new PushGatewayError(error instanceof Error ? error.message : "Push delivery failed", true);
-      if (gatewayError.code === "DeviceNotRegistered" || gatewayError.code === "InvalidPushToken") {
-        await pool.query("UPDATE push_devices SET enabled=false WHERE expo_push_token=$1", [target.expo_push_token]);
+      if (!messageCache.has(target.outbox_id)) {
+        messageCache.set(target.outbox_id, await pushMessageForEvent(target.user_id, target.event_name, target.payload));
       }
+      const rendered = messageCache.get(target.outbox_id) ?? null;
+      if (!rendered) {
+        await pool.query("UPDATE push_delivery_targets SET status='skipped',locked_at=NULL,last_error=NULL,updated_at=now() WHERE id=$1 AND status='processing'", [target.id]);
+        incrementMetric("push.delivery.skipped");
+        continue;
+      }
+      batch.push({ target, message: { to: target.expo_push_token, ...rendered } });
+    } catch (error) {
+      const gatewayError = error instanceof PushGatewayError ? error : new PushGatewayError(error instanceof Error ? error.message : "Push preparation failed", true);
       await retryTarget(target, gatewayError);
-      incrementMetric(gatewayError.retryable ? "push.delivery.retry" : "push.delivery.rejected");
-      log.warn({ targetId: target.id, attempts: target.attempts, code: gatewayError.code, error }, "push target delivery failed");
+      incrementMetric("push.delivery.retry");
     }
+  }
+  if (!batch.length) return;
+
+  try {
+    const results = await sendExpoPushBatch(batch.map((item) => item.message));
+    for (let i = 0; i < batch.length; i += 1) {
+      const { target } = batch[i]!;
+      const outcome = results[i];
+      if (outcome?.ok) {
+        await transaction(async (client) => {
+          await client.query(
+            "UPDATE push_delivery_targets SET status='delivered',delivered_at=now(),locked_at=NULL,last_error=NULL,updated_at=now() WHERE id=$1 AND status='processing'",
+            [target.id],
+          );
+          if (outcome.ticketId) {
+            await client.query(
+              `INSERT INTO push_receipts(ticket_id,target_id,expo_push_token)
+               VALUES ($1,$2,$3) ON CONFLICT(ticket_id) DO NOTHING`,
+              [outcome.ticketId, target.id, target.expo_push_token],
+            );
+          }
+        });
+        incrementMetric("push.delivery.sent");
+      } else {
+        const gatewayError = outcome?.error ?? new PushGatewayError("Push delivery failed", true);
+        if (gatewayError.code === "DeviceNotRegistered" || gatewayError.code === "InvalidPushToken") {
+          await pool.query("UPDATE push_devices SET enabled=false WHERE expo_push_token=$1", [target.expo_push_token]);
+        }
+        await retryTarget(target, gatewayError);
+        incrementMetric(gatewayError.retryable ? "push.delivery.retry" : "push.delivery.rejected");
+        log.warn({ targetId: target.id, attempts: target.attempts, code: gatewayError.code }, "push target delivery rejected");
+      }
+    }
+  } catch (error) {
+    const gatewayError = error instanceof PushGatewayError ? error : new PushGatewayError(error instanceof Error ? error.message : "Push batch delivery failed", true);
+    for (const { target } of batch) {
+      await retryTarget(target, gatewayError);
+      incrementMetric("push.delivery.retry");
+    }
+    log.warn({ count: batch.length, code: gatewayError.code, error }, "push batch delivery failed");
   }
 }
 

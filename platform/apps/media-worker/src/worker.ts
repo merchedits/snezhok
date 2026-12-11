@@ -11,8 +11,11 @@ export async function runWorker(signal: AbortSignal) {
     let job;
     try {
       if (!hostHasCapacity()) { await markWorkerHealthy(); await delay(config.POLL_INTERVAL_MS, undefined, { signal }).catch(() => undefined); continue; }
-      if (await callsAreActive()) { await markWorkerHealthy(); await delay(config.POLL_INTERVAL_MS, undefined, { signal }).catch(() => undefined); continue; }
-      job = await claimJob();
+      // Fast-lane (images, thumbnails, voice notes) always runs even during calls;
+      // heavy CPU transcodes (video/collage) defer starting while calls are active,
+      // and an already-started video transcode finishes cleanly instead of losing work.
+      const callsActive = await callsAreActive();
+      job = await claimJob(!callsActive);
       await markWorkerHealthy();
     } catch (error) {
       console.error(JSON.stringify({ event: "media_worker_poll_failed", errorName: error instanceof Error ? error.name : "UnknownError" }));
@@ -21,9 +24,9 @@ export async function runWorker(signal: AbortSignal) {
     if (!job) { await delay(config.POLL_INTERVAL_MS, undefined, { signal }).catch(() => undefined); continue; }
     const controller = new AbortController();
     const stop = () => controller.abort(); signal.addEventListener("abort", stop, { once: true });
-    const cancellationPoll = setInterval(() => void Promise.all([cancellationRequested(job.id), callsAreActive()]).then(([cancelled, activeCall]) => {
-      if (cancelled || activeCall || !hostHasCapacity()) controller.abort();
-    }).catch(() => controller.abort()), 2_000); cancellationPoll.unref();
+    const cancellationPoll = setInterval(() => void cancellationRequested(job.id).then((cancelled) => {
+      if (cancelled) controller.abort();
+    }).catch(() => undefined), 2_000); cancellationPoll.unref();
     let directory: string | null = null;
     const startedAt = performance.now();
     try {

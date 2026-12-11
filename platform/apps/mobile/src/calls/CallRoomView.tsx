@@ -22,7 +22,7 @@ import { nextAudioRoute } from "../lib/callAudioRoute";
 import { callMediaProfile } from "../lib/callQuality";
 import { userFacingError } from "../lib/userFacingError";
 import { useAppStore } from "../store/useAppStore";
-import { canPublishSource, useCallSession } from "./CallSessionProvider";
+import { canPublishSource, useCallSession, useCallStats } from "./CallSessionProvider";
 import { callNetworkQuality } from "./callStats";
 import { shouldRenderCameraTrack } from "./callVideoPresentation";
 import { callCopy } from "./callStrings";
@@ -35,6 +35,7 @@ export function CallRoomView({ onMinimize }: { onMinimize: () => void }) {
   const settings = useAppStore((state) => state.settings);
   const copy = callCopy(settings.language);
   const { session, leaveCall, toggleMicrophone, setCameraFailure, setAudioRoute } = useCallSession();
+  const callStats = useCallStats();
   const room = useRoomContext();
   const connection = useConnectionState();
   const participants = useParticipants();
@@ -44,6 +45,7 @@ export function CallRoomView({ onMinimize }: { onMinimize: () => void }) {
   const localMicrophoneTrack = microphoneTracks.find((track) => track.participant.isLocal);
   const microphoneLevel = useTrackVolume(localMicrophoneTrack);
   const [participantVolumes, setParticipantVolumes] = useState<Record<string, number>>({});
+  const [facingMode, setFacingMode] = useState<"user" | "environment">("user");
 
   if (!session) return null;
   const profile = callMediaProfile(settings.callQuality, settings.screenShareQuality);
@@ -56,7 +58,7 @@ export function CallRoomView({ onMinimize }: { onMinimize: () => void }) {
     ? cameraTracks.find((track) => track.participant.identity === directRemote.identity)
     : undefined;
   const directLocalTrack = session.kind === "direct" ? cameraTracks.find((track) => track.participant.isLocal) : undefined;
-  const networkQuality = callNetworkQuality(session.stats);
+  const networkQuality = callNetworkQuality(callStats);
   const networkLabel = networkQuality === "good" ? copy.networkGood : networkQuality === "fair" ? copy.networkFair : networkQuality === "poor" ? copy.networkPoor : null;
   const avatarFor = (participant: Participant) => {
     if (participant.isLocal) return useAppStore.getState().me?.avatarUrl ?? null;
@@ -116,8 +118,17 @@ export function CallRoomView({ onMinimize }: { onMinimize: () => void }) {
     ]);
   };
 
+  const flipCamera = async () => {
+    const pub = localParticipant.getTrackPublication(Track.Source.Camera);
+    const track = pub?.track as { restartTrack?: (opts: { facingMode: "user" | "environment" }) => Promise<void> } | undefined;
+    if (!track?.restartTrack) return;
+    const next = facingMode === "user" ? "environment" : "user";
+    await track.restartTrack({ facingMode: next });
+    setFacingMode(next);
+  };
+
   const showDetails = () => {
-    const stats = session.stats;
+    const stats = callStats;
     const lines = [
       `${copy.ping}: ${stats.pingMs === null ? "—" : `${stats.pingMs} ms`}`,
       `${copy.jitter}: ${stats.jitterMs === null ? "—" : `${stats.jitterMs} ms`}`,
@@ -153,7 +164,7 @@ export function CallRoomView({ onMinimize }: { onMinimize: () => void }) {
         <Text numberOfLines={1} style={styles.directName}>{directRemote?.name || directRemote?.identity || session.title}</Text>
         <AppIcon name={directRemote?.isMicrophoneEnabled ? "mic" : "mic-off"} size={17} color={directRemote?.isMicrophoneEnabled ? "white" : palette.danger} />
       </View>
-      {directLocalTrack ? <View style={[styles.selfView, { borderColor: palette.border }]}><VideoTrack trackRef={directLocalTrack} style={styles.selfVideo} objectFit="cover" mirror /></View> : null}
+      {directLocalTrack ? <Pressable accessibilityRole="button" accessibilityLabel={t("camera")} onPress={() => run(flipCamera, t("cameraUnavailable"))} style={[styles.selfView, { borderColor: palette.border }]}><VideoTrack trackRef={directLocalTrack} style={styles.selfVideo} objectFit="cover" mirror={facingMode === "user"} /></Pressable> : null}
     </View> : <ScrollView contentContainerStyle={[styles.participants, screenTrack && styles.participantsWithScreen]}>
       {cameraTracks.length > 0 ? <View style={styles.cameraGrid}>{cameraTracks.map((track) => <View key={`${track.participant.identity}-${track.source}`} style={[styles.cameraTile, { borderColor: track.participant.isSpeaking ? palette.success : palette.border }]}><VideoTrack trackRef={track} style={styles.cameraVideo} objectFit="cover" mirror={track.participant.isLocal} /><Text style={styles.cameraName}>{track.participant.isLocal ? t("you") : track.participant.name || track.participant.identity}</Text></View>)}</View> : null}
       <View style={styles.voiceGrid}>{participants.map((participant) => {

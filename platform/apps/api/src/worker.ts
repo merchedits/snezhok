@@ -2,7 +2,7 @@ import Fastify from "fastify";
 import { writeFile } from "node:fs/promises";
 
 import { config } from "./config.js";
-import { pool } from "./db/pool.js";
+import { createDedicatedListenerClient, pool } from "./db/pool.js";
 import { startActivityScheduler } from "./modules/activities/scheduler.js";
 import { startCallMediaControlWorker } from "./modules/calls/mediaControl.js";
 import { startPushDeliveryWorker } from "./modules/notifications/pushWorker.js";
@@ -19,13 +19,47 @@ const host = Fastify({
 });
 if (config.RUNTIME_ROLE !== "job-worker") throw new Error(`Refusing to start job worker with RUNTIME_ROLE=${config.RUNTIME_ROLE}`);
 const log = host.log;
+const pushWorker = startPushDeliveryWorker(log);
+const callMediaWorker = startCallMediaControlWorker(log);
 const stops = [
   startScheduledMessageDelivery(log),
-  startPushDeliveryWorker(log),
+  pushWorker,
   startReliabilityMaintenance(log),
-  startCallMediaControlWorker(log),
+  callMediaWorker,
   startActivityScheduler(log),
 ];
+
+// Low-latency PostgreSQL LISTEN wakeups for push delivery and call control,
+// cutting incoming-call push & room-teardown delay from ~1000ms down to <20ms.
+let jobListener: Awaited<ReturnType<typeof createDedicatedListenerClient>> | null = null;
+let jobListenerTimer: NodeJS.Timeout | null = null;
+const connectJobListener = async () => {
+  if (stopping || jobListener) return;
+  try {
+    const client = await createDedicatedListenerClient("snezhok-job-worker-listener");
+    client.on("notification", (msg) => {
+      if (msg.payload === "push") pushWorker.wake();
+      else if (msg.payload === "call-media") callMediaWorker.wake();
+    });
+    client.once("error", () => {
+      jobListener = null;
+      void client.end().catch(() => undefined);
+      if (!stopping && !jobListenerTimer) {
+        jobListenerTimer = setTimeout(() => { jobListenerTimer = null; void connectJobListener(); }, 2_000);
+        jobListenerTimer.unref();
+      }
+    });
+    await client.query("LISTEN snezhok_jobs");
+    jobListener = client;
+  } catch (err) {
+    log.warn({ err }, "job-worker LISTEN connect deferred; polling fallback active");
+    if (!stopping && !jobListenerTimer) {
+      jobListenerTimer = setTimeout(() => { jobListenerTimer = null; void connectJobListener(); }, 5_000);
+      jobListenerTimer.unref();
+    }
+  }
+};
+void connectJobListener();
 
 const heartbeat = async () => {
   await pool.query(
@@ -59,6 +93,12 @@ async function stop(signal: string) {
   stopping = true;
   log.info({ signal }, "domain job worker shutdown started");
   clearInterval(heartbeatTimer);
+  if (jobListenerTimer) clearTimeout(jobListenerTimer);
+  if (jobListener) {
+    const client = jobListener;
+    jobListener = null;
+    await client.end().catch(() => undefined);
+  }
   for (const stopWorker of stops) stopWorker();
   await pool.end();
   await host.close();

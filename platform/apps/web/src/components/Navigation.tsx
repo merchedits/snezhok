@@ -1,32 +1,143 @@
-import { useEffect, useMemo, useState } from "react";
+import { useT } from "../lib/i18n.js";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import {
   ChevronDown,
   ChevronRight,
   Hash,
   Home,
-  LogOut,
-  MessageCircle,
+  Mic,
+  MicOff,
+  PhoneOff,
   Plus,
-  Search,
   Settings,
-  UserRoundPlus,
-  Users,
   Volume2,
 } from "lucide-react";
 import type { ChannelSummary, Id, ServerSummary } from "@snezhok/contracts";
 import { productCapabilities } from "../config/productCapabilities.js";
 import { useApp } from "../state/AppContext.js";
 import { useCall } from "../state/CallContext.js";
+import { CallDuration } from "./CallDuration.js";
 import { Avatar, IconButton } from "./ui.js";
-import { CreateChannelDialog, CreateServerDialog, NewConversationDialog } from "./CreateDialogs.js";
+import { CreateChannelDialog, CreateServerDialog } from "./CreateDialogs.js";
 
-export function Navigation() {
-  const app = useApp();
+import { HomeSidebar } from "./HomeSidebar.js";
+import type { Message } from "@snezhok/contracts";
+
+const SIDEBAR_STORAGE_KEY = "snezhok.web.sidebarWidth";
+const SIDEBAR_MIN = 260;
+const SIDEBAR_MAX = 560;
+const SIDEBAR_DEFAULT = 396;
+
+function readStoredSidebarWidth(): number | null {
+  try {
+    const raw = localStorage.getItem(SIDEBAR_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed >= SIDEBAR_MIN && parsed <= SIDEBAR_MAX ? Math.round(parsed) : null;
+  } catch {
+    return null;
+  }
+}
+
+function clampSidebarWidth(value: number): number {
+  const viewportMax = typeof window !== "undefined" && window.innerWidth > 0
+    ? Math.max(SIDEBAR_MIN, Math.floor(window.innerWidth * 0.48))
+    : SIDEBAR_MAX;
+  return Math.round(Math.max(SIDEBAR_MIN, Math.min(Math.min(SIDEBAR_MAX, viewportMax), value)));
+}
+
+export function Navigation({ onMessage }: { onMessage?: ((message: Message) => void) | undefined } = {}) {
+  const t = useT();
+  const app = useApp("bootstrap", "selection", "selectStream", "drawerOpen", "view");
   const data = app.bootstrap;
   const selectStream = app.selectStream;
   const selectedChannel = data?.channels.find((channel) => app.selection?.kind === "channel" && channel.id === app.selection.id);
   const [serverId, setServerId] = useState<Id | null>(selectedChannel?.serverId || null);
   const [createServerOpen, setCreateServerOpen] = useState(false);
+  const shellRef = useRef<HTMLDivElement>(null);
+  const handleRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{ pointerId: number; startX: number; startWidth: number; width: number } | null>(null);
+  const [resizing, setResizing] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => readStoredSidebarWidth() ?? SIDEBAR_DEFAULT);
+
+  useEffect(() => {
+    const stored = readStoredSidebarWidth();
+    if (stored !== null) {
+      document.documentElement.style.setProperty("--sidebar-custom-width", `${stored}px`);
+    }
+    return () => {
+      document.documentElement.classList.remove("is-resizing-sidebar");
+    };
+  }, []);
+
+  const applySidebarWidth = (next: number, persist: boolean) => {
+    const clamped = clampSidebarWidth(next);
+    document.documentElement.style.setProperty("--sidebar-custom-width", `${clamped}px`);
+    handleRef.current?.setAttribute("aria-valuenow", String(clamped));
+    if (persist) {
+      setSidebarWidth(clamped);
+      try { localStorage.setItem(SIDEBAR_STORAGE_KEY, String(clamped)); } catch { /* Storage unavailable. */ }
+    }
+    return clamped;
+  };
+
+  const resetSidebarWidth = () => {
+    document.documentElement.style.removeProperty("--sidebar-custom-width");
+    setSidebarWidth(SIDEBAR_DEFAULT);
+    handleRef.current?.setAttribute("aria-valuenow", String(SIDEBAR_DEFAULT));
+    try { localStorage.removeItem(SIDEBAR_STORAGE_KEY); } catch { /* Storage unavailable. */ }
+  };
+
+  const currentRenderedWidth = () => {
+    const measured = shellRef.current?.querySelector<HTMLElement>(".context-sidebar")?.getBoundingClientRect().width;
+    if (measured && measured > 0) return measured + 12;
+    return readStoredSidebarWidth() ?? sidebarWidth;
+  };
+
+  const startResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    const startWidth = currentRenderedWidth();
+    dragRef.current = { pointerId: event.pointerId, startX: event.clientX, startWidth, width: clampSidebarWidth(startWidth) };
+    document.documentElement.classList.add("is-resizing-sidebar");
+    setResizing(true);
+  };
+
+  const moveResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    drag.width = applySidebarWidth(drag.startWidth + (event.clientX - drag.startX), false);
+  };
+
+  const finishResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    document.documentElement.classList.remove("is-resizing-sidebar");
+    setResizing(false);
+    applySidebarWidth(drag.width, true);
+  };
+
+  const onHandleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      applySidebarWidth(currentRenderedWidth() - 16, true);
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      applySidebarWidth(currentRenderedWidth() + 16, true);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      applySidebarWidth(SIDEBAR_MIN, true);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      applySidebarWidth(SIDEBAR_MAX, true);
+    } else if (event.key === "Enter" || event.key === "0") {
+      event.preventDefault();
+      resetSidebarWidth();
+    }
+  };
 
   useEffect(() => {
     if (!productCapabilities.servers) {
@@ -56,11 +167,11 @@ export function Navigation() {
     }
   };
 
+  const inboxOpen = app.drawerOpen || (!app.selection && app.view === "stream");
   return (
-    <div className={`navigation-shell ${app.drawerOpen ? "is-open" : ""}`}>
-      <div className="mobile-drawer-scrim" onClick={() => app.setDrawerOpen(false)} aria-hidden="true" />
-      {productCapabilities.servers ? <nav className="server-rail" aria-label="Servers">
-        <button className={`server-button home-button ${serverId === null ? "is-selected" : ""}`} onClick={chooseHome} aria-label="Home" title="Home"><Home /></button>
+    <div ref={shellRef} className={`navigation-shell ${productCapabilities.servers ? "has-server-rail" : ""} ${inboxOpen ? "is-open" : ""}`}>
+      {productCapabilities.servers ? <nav className="server-rail" aria-label={t("Servers")}>
+        <button className={`server-button home-button ${serverId === null ? "is-selected" : ""}`} onClick={chooseHome} aria-label={t("Home")} title={t("Home")}><Home /></button>
         <div className="rail-rule" />
         <div className="server-list">
           {[...data.servers].sort((a, b) => a.position - b.position).map((server) => (
@@ -70,59 +181,35 @@ export function Navigation() {
             </button>
           ))}
         </div>
-        <button className="server-button add-server" aria-label="Add server" title="Add server" onClick={() => setCreateServerOpen(true)}><Plus /></button>
+        <button className="server-button add-server" aria-label={t("Add server")} title={t("Add server")} onClick={() => setCreateServerOpen(true)}><Plus /></button>
       </nav> : null}
 
-      {productCapabilities.servers && serverId ? <ServerSidebar serverId={serverId} /> : <HomeSidebar />}
+      {productCapabilities.servers && serverId ? <ServerSidebar serverId={serverId} /> : <HomeSidebar drawerOpen={inboxOpen} onMessage={onMessage}><CompactCallBar /></HomeSidebar>}
+      <div
+        ref={handleRef}
+        className={`sidebar-resize-handle ${resizing ? "is-dragging" : ""}`}
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={t("Resize sidebar")}
+        aria-valuemin={SIDEBAR_MIN}
+        aria-valuemax={SIDEBAR_MAX}
+        aria-valuenow={sidebarWidth}
+        tabIndex={0}
+        onPointerDown={startResize}
+        onPointerMove={moveResize}
+        onPointerUp={finishResize}
+        onPointerCancel={finishResize}
+        onDoubleClick={resetSidebarWidth}
+        onKeyDown={onHandleKeyDown}
+      />
       {productCapabilities.servers && createServerOpen ? <CreateServerDialog onClose={() => setCreateServerOpen(false)} /> : null}
     </div>
   );
 }
 
-function HomeSidebar() {
-  const app = useApp();
-  const data = app.bootstrap!;
-  const [query, setQuery] = useState("");
-  const [newChatOpen, setNewChatOpen] = useState(false);
-  const conversations = useMemo(() => data.conversations
-    .filter((conversation) => !conversation.archived && (!query || conversation.title.toLowerCase().includes(query.toLowerCase())))
-    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt), [data.conversations, query]);
-  const requests = data.friends.filter((friend) => friend.relationship === "incoming").length;
-
-  return (
-    <aside className="context-sidebar" aria-label="Chats navigation">
-      <div className="sidebar-search">
-        <Search aria-hidden="true" />
-        <input value={query} onChange={(event) => setQuery(event.target.value)} onFocus={() => undefined} placeholder="Search chats" aria-label="Search chats" />
-        <IconButton label="Search messages" onClick={() => app.setSearchOpen(true)}><Search /></IconButton>
-      </div>
-      <nav className="primary-links">
-        <button className={app.view === "friends" ? "is-selected" : ""} onClick={app.showFriends}><Users /> Friends</button>
-        <button onClick={app.showFriends}><UserRoundPlus /> Requests {requests > 0 && <span className="badge">{requests}</span>}</button>
-      </nav>
-      <div className="section-heading"><span>Chats</span><IconButton label="New chat" onClick={() => setNewChatOpen(true)}><Plus /></IconButton></div>
-      <div className="chat-list">
-        {conversations.map((conversation) => {
-          const selected = app.selection?.kind === "conversation" && app.selection.id === conversation.id && app.view === "stream";
-          const other = conversation.participants.find((user) => user.id !== data.me.id);
-          return (
-            <button key={conversation.id} className={`chat-row ${selected ? "is-selected" : ""} ${conversation.muted ? "is-muted" : ""}`} onClick={() => app.selectStream({ kind: "conversation", id: conversation.id })}>
-              <Avatar user={other} name={conversation.title} url={conversation.avatarUrl} size={40} presence={conversation.kind === "direct" ? other?.presence : undefined} />
-              <span className="row-copy"><strong>{conversation.title}</strong><small>{conversation.lastMessage ? `${conversation.lastMessage.senderId === data.me.id ? "You: " : ""}${conversation.lastMessage.text || conversation.lastMessage.kind}` : "No messages yet."}</small></span>
-              <span className="row-meta">{conversation.unreadCount > 0 && <i className="badge">{conversation.unreadCount}</i>}</span>
-            </button>
-          );
-        })}
-      </div>
-      <AccountFooter />
-      {newChatOpen && <NewConversationDialog onClose={() => setNewChatOpen(false)} />}
-    </aside>
-  );
-}
-
 function ServerSidebar({ serverId }: { serverId: Id }) {
+  const t = useT();
   const app = useApp();
-  const call = useCall();
   const data = app.bootstrap!;
   const server = data.servers.find((item) => item.id === serverId);
   const categories = data.categories.filter((category) => category.serverId === serverId).sort((a, b) => a.position - b.position);
@@ -144,8 +231,8 @@ function ServerSidebar({ serverId }: { serverId: Id }) {
   };
 
   return (
-    <aside className="context-sidebar server-sidebar" aria-label={`${server?.name || "Server"} channels`}>
-      <div className="server-header-wrap"><button className="server-header" aria-expanded={serverMenu} onClick={() => setServerMenu(!serverMenu)}><strong>{server?.name || "Server"}</strong><ChevronDown /></button>{serverMenu && <div className="server-menu"><button onClick={() => { setServerMenu(false); setCreateChannelOpen(true); }}><Plus /> Create channel</button></div>}</div>
+    <aside className="context-sidebar server-sidebar" aria-label={t("{name} channels", { name: server?.name || t("Server") })}>
+      <div className="server-header-wrap"><button className="server-header" aria-expanded={serverMenu} onClick={() => setServerMenu(!serverMenu)}><strong>{server?.name || t("Server")}</strong><ChevronDown /></button>{serverMenu && <div className="server-menu"><button onClick={() => { setServerMenu(false); setCreateChannelOpen(true); }}><Plus />{t("Create channel")}</button></div>}</div>
       <div className="channel-list">
         {looseChannels.map(channelRow)}
         {categories.map((category) => {
@@ -172,7 +259,7 @@ function ServerSidebar({ serverId }: { serverId: Id }) {
           );
         })}
       </div>
-      {call.roomId && <CompactCallBar />}
+      <CompactCallBar />
       <AccountFooter />
       {createChannelOpen && <CreateChannelDialog serverId={serverId} onClose={() => setCreateChannelOpen(false)} />}
     </aside>
@@ -180,24 +267,27 @@ function ServerSidebar({ serverId }: { serverId: Id }) {
 }
 
 function CompactCallBar() {
+  const t = useT();
   const call = useCall();
+  if (!call.roomId || call.surfaceOpen) return null;
   return (
     <div className="compact-call-bar">
-      <button className="call-identity" onClick={() => call.setSurfaceOpen(true)}><strong>{call.status === "reconnecting" ? "Reconnecting..." : call.title}</strong><small>{call.status}</small></button>
-      <IconButton label={call.muted ? "Unmute" : "Mute"} active={call.muted} onClick={() => void call.toggleMute()}><Volume2 /></IconButton>
-      <IconButton label="Disconnect" className="danger-icon" onClick={() => { void call.leave(); }}><LogOut /></IconButton>
+      <button className="call-identity" aria-label={t("Return to call")} onClick={() => call.setSurfaceOpen(true)}><strong>{call.title}</strong><small>{call.status === "connected" && call.connectedAt !== null ? <CallDuration connectedAt={call.connectedAt} /> : t(call.status)}</small></button>
+      <IconButton label={call.muted ? t("Unmute") : t("Mute")} active={call.muted} onClick={() => void call.toggleMute()}>{call.muted ? <MicOff /> : <Mic />}</IconButton>
+      <IconButton label={t("Disconnect")} className="danger-icon" onClick={() => { void call.leave(); }}><PhoneOff /></IconButton>
     </div>
   );
 }
 
 function AccountFooter() {
-  const app = useApp();
+  const t = useT();
+  const app = useApp("me", "setSettingsOpen");
   const me = app.me!;
   return (
     <footer className="account-footer">
-      <Avatar user={me} size={36} presence={me.presence} />
-      <button className="account-copy" onClick={() => app.setSettingsOpen(true)}><strong>{me.displayName}</strong><small>@{me.username}</small></button>
-      <IconButton label="Settings" onClick={() => app.setSettingsOpen(true)}><Settings /></IconButton>
+      <Avatar user={me} size={40} presence={me.presence} />
+      <button type="button" className="account-copy" onClick={() => app.setSettingsOpen(true)}><strong>{me.displayName}</strong><small>@{me.username}</small></button>
+      <IconButton label={t("Settings")} onClick={() => app.setSettingsOpen(true)}><Settings /></IconButton>
     </footer>
   );
 }

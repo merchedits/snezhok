@@ -255,20 +255,48 @@ export async function uploadRoutes(app: FastifyInstance) {
     }).status(204).send();
   });
 
+  const chunkLocks = new Map<string, Promise<unknown>>();
+  async function withUploadChunkLock<T>(uploadId: string, work: () => Promise<T>): Promise<T> {
+    const previous = chunkLocks.get(uploadId) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const tail = previous.catch(() => undefined).then(() => gate);
+    chunkLocks.set(uploadId, tail);
+    await previous.catch(() => undefined);
+    try {
+      return await work();
+    } finally {
+      release();
+      if (chunkLocks.get(uploadId) === tail) chunkLocks.delete(uploadId);
+    }
+  }
+
   app.patch("/uploads/:id/chunk", { bodyLimit: config.UPLOAD_CHUNK_BYTES + 1024 }, async (request, reply) => {
     const { id } = idParams.parse(request.params);
     const principal = await resolveUploadPrincipal(request);
     const chunk = request.body;
     if (!Buffer.isBuffer(chunk) || chunk.length === 0) throw conflict("Chunk body must be non-empty application/offset+octet-stream");
-    const nextOffset = await transaction(async (client) => {
-      const upload = await authorizedUpload(principal, id, client, true);
+    const offset = Number(request.headers["upload-offset"]);
+    if (!Number.isSafeInteger(offset) || offset < 0) throw conflict("Invalid upload offset");
+
+    // Serialize per-upload chunks in memory and run disk write + fdatasync OUTSIDE
+    // PostgreSQL transactions so slow disk flushes never starve the DB pool.
+    const nextOffset = await withUploadChunkLock(id, async () => {
+      const upload = await authorizedUpload(principal, id);
       if (upload.status !== "uploading") throw conflict("Upload no longer accepts chunks");
-      const offset = Number(request.headers["upload-offset"]);
-      if (!Number.isSafeInteger(offset) || offset !== Number(upload.received_bytes)) throw conflict(`Expected upload offset ${upload.received_bytes}`);
+      if (offset !== Number(upload.received_bytes)) throw conflict(`Expected upload offset ${upload.received_bytes}`);
       if (offset + chunk.length > Number(upload.declared_bytes)) throw conflict("Chunk exceeds declared upload size");
       await appendChunk(upload.temp_key, offset, chunk);
       const next = offset + chunk.length;
-      await client.query("UPDATE upload_sessions SET received_bytes=$2,updated_at=now() WHERE id=$1", [id, next]);
+      const updated = await pool.query(
+        "UPDATE upload_sessions SET received_bytes=$3,updated_at=now() WHERE id=$1 AND status='uploading' AND received_bytes=$2",
+        [id, offset, next],
+      );
+      if (!updated.rowCount) {
+        const current = await authorizedUpload(principal, id);
+        if (current.status !== "uploading") throw conflict("Upload no longer accepts chunks");
+        throw conflict(`Expected upload offset ${current.received_bytes}`);
+      }
       return next;
     });
     return reply.header("upload-offset", nextOffset).status(204).send();

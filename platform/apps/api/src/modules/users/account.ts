@@ -1,6 +1,6 @@
 import type { DbClient } from "../../db/pool.js";
 import { transaction } from "../../db/pool.js";
-import { conflict, notFound, unauthorized } from "../../lib/errors.js";
+import { AppError, conflict, notFound } from "../../lib/errors.js";
 import { verifyCurrentPassword } from "../auth/service.js";
 import { publishStoredEvent, storeEvent } from "../realtime/events.js";
 import { terminateCallsForUser } from "../calls/mediaControl.js";
@@ -12,7 +12,7 @@ export async function deleteAccount(userId: string, password: string) {
       [userId],
     );
     if (!account.rows[0]) throw notFound("Account not found");
-    if (!(await verifyCurrentPassword(userId, password, client))) throw unauthorized("Password is incorrect");
+    if (!(await verifyCurrentPassword(userId, password, client))) throw new AppError(403, "INVALID_PASSWORD", "Password is incorrect");
     await assertMayDeleteAccount(client, userId);
 
     const recipients = await affectedUsers(userId, client);

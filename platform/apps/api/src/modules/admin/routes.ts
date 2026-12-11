@@ -7,6 +7,7 @@ import { requireGlobalAdmin } from "./middleware.js";
 import { adminMemberPatchSchema, adminMembersQuerySchema, adminSettingsPatchSchema } from "./schemas.js";
 import { globalPermissionNames, mergePermissions } from "./policy.js";
 import { requestCallMediaDrain, terminateCallsForUser } from "../calls/mediaControl.js";
+import { issueAdminResetCode } from "../auth/recovery.js";
 import { publishStoredEvent } from "../realtime/events.js";
 
 const userParams = z.object({ userId: z.string().uuid() });
@@ -137,6 +138,13 @@ export async function adminRoutes(app: FastifyInstance) {
     result.callEvents.forEach(publishStoredEvent);
     if (result.callEvents.length) requestCallMediaDrain(app.log);
     return { member: result.member };
+  });
+
+  app.post("/admin/users/:userId/reset-code", { preHandler: requireGlobalAdmin }, async (request) => {
+    const { userId } = userParams.parse(request.params);
+    const issued = await issueAdminResetCode(userId);
+    await writeAudit(pool, request.auth.id, "member.reset_code_issued", userId, { expiresInMinutes: issued.expiresInMinutes });
+    return issued;
   });
 
   app.get("/admin/audit", { preHandler: requireGlobalAdmin }, async (request) => {

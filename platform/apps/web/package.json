@@ -13,11 +13,13 @@
   },
   "dependencies": {
     "@snezhok/contracts": "3.0.0",
+    "@tanstack/react-virtual": "^3.14.26",
     "livekit-client": "^2.11.0",
     "lucide-react": "^0.468.0",
     "react": "19.2.3",
     "react-dom": "19.2.3",
-    "socket.io-client": "^4.8.1"
+    "socket.io-client": "^4.8.1",
+    "zustand": "^5.0.14"
   },
   "devDependencies": {
     "@testing-library/jest-dom": "^6.6.3",

@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { cooperativeActivityTypeValues, idSchema, serverPermissionSchema } from "./schemas.js";
+import { clientPlatformSchema, cooperativeActivityTypeValues, idSchema, serverPermissionSchema } from "./schemas.js";
 
 export const timestampSchema = z.number().finite().nonnegative();
 const nullableTimestampSchema = timestampSchema.nullable();
@@ -36,6 +36,7 @@ export const attachmentSchema = z.object({
   thumbnailUrl: relativeOrAbsoluteUrlSchema.nullable(),
   checksum: z.string().min(1).max(256),
   primaryChecksum: z.string().min(1).max(256).optional(),
+  thumbHash: z.string().min(1).max(128).nullable().optional(),
   waveform: z.array(z.number().finite()).max(4096).nullable().optional(),
   status: z.enum(["processing", "ready", "failed"]).optional(),
   updatedAt: timestampSchema.optional(),
@@ -184,7 +185,7 @@ export const friendEntrySchema = z.object({
 export const sessionDeviceSchema = z.object({
   id: idSchema,
   label: z.string().max(256),
-  platform: z.enum(["web", "android"]),
+  platform: clientPlatformSchema,
   ipAddress: z.string().max(128),
   lastUsedAt: timestampSchema,
   current: z.boolean(),

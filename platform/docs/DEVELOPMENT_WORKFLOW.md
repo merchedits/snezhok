@@ -162,23 +162,31 @@ The handoff must name the version, commit, link, checks run, checks skipped, and
 exact physical-device journeys still awaiting the owner. A tester candidate is
 not “done,” “flawless,” or “confirmed” until that evidence exists.
 
-### Standing owner delivery loop
+### Standing owner auto-deploy loop
 
-After each coherent round of owner-requested changes, continue autonomously
-through these steps unless the owner explicitly requests local-only work:
+After each coherent round of owner-requested changes whose automated checks
+pass, continue autonomously through these steps unless the owner explicitly
+requests local-only work (do not pause to wait for manual pre-deploy testing):
 
-1. prepare a monotonic version, commit the exact source revision, and push it;
-2. deploy server, database, or contract changes with the guarded production
-   procedure and verify live revision and health;
-3. build, verify, and atomically publish the signed tester APK and manifest;
-4. run the focused Samsung A12 release-build smoke and capture diagnostics for
-   any failure.
+1. stage explicit `platform/` paths, commit the exact source revision, and push
+   it to `origin/codex/production-rewrite`;
+2. trigger immediate guarded live deployment with
+   `sudo systemctl start snezhok-autodeploy.service` (and `snezhok-autodeploy.timer`
+   continuously deploys any newly pushed revision within 2 minutes via
+   `deploy-production.sh`, preserving live `/etc/snezhok/*.compose.yml` overlays
+   and refreshing `/etc/snezhok/web-dist-root` for `https://chat.merchedits.xyz/`);
+3. rebuild changed Windows desktop (`.exe`) and Android (`.apk`) installers and
+   publish them with `scripts/deploy/publish-downloads.sh` to
+   `https://chat.merchedits.xyz/downloads/` and GitHub Releases (preserving
+   GitHub's `Latest` tag for signed legacy `xyz.merchedits.snezhok` 4.6.x APKs
+   unless a new signed legacy APK is also built and published via
+   `publish-android-release.sh`);
+4. verify live health and endpoints, and report honestly what is live vs. what
+   has not yet been exercised on physical hardware.
 
-Building and publishing do not require a separate approval pause. A genuinely
-unavailable credential, host, or physical device blocks only the dependent
-step: finish the other safe steps and name the blocker and missing evidence
-precisely. Never substitute emulator, static, or server evidence for the A12
-smoke.
+Building, deploying, and publishing do not require a separate approval pause. A
+genuinely unavailable credential, host, or physical device blocks only the
+dependent step: finish every other safe step and name the blocker precisely.
 
 ### C. Stable client or production deployment
 

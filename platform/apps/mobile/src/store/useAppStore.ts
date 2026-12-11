@@ -208,6 +208,42 @@ export const useAppStore = create<AppState>((setRaw, get) => {
     forgetStream: messageQueryDomain.forgetStream,
   });
 
+  const completeAuth = async (
+    authenticate: () => Promise<{ accessToken: string; refreshToken: string; expiresIn: number; user: AppState["me"] & object }>,
+    fallbackMessage: string,
+  ) => {
+    await terminalDataClear;
+    const operationEpoch = invalidateAccountOperations();
+    messageMutationDomain.reset();
+    set({ error: null });
+    try {
+      const result = await authenticate();
+      if (accountEpoch !== operationEpoch) throw new StaleAccountOperationError();
+      await writeSession({
+        accessToken: result.accessToken,
+        refreshToken: result.refreshToken,
+        expiresAt: Date.now() + result.expiresIn * 1_000,
+        ownerId: result.user.id,
+      });
+      const evictedOwners = await rememberStoredAccount(getRuntimeSession()!, result.user);
+      await Promise.all(evictedOwners.map((ownerId) => clearBackgroundTransfersForOwner(ownerId)));
+      if (accountEpoch !== operationEpoch) throw new StaleAccountOperationError();
+      await ensureOfflineOwner(result.user.id);
+      if (accountEpoch !== operationEpoch || !getRuntimeSession()) throw new StaleAccountOperationError();
+      set({ me: result.user });
+      await get().refreshBootstrap({ force: true });
+      await get().refreshProductivity().catch(() => undefined);
+      ensureBackgroundWakeListener();
+      await get().reconcileBackgroundTransfers().catch(() => undefined);
+    } catch (error) {
+      if (accountEpoch === operationEpoch) {
+        await clearSession();
+        set({ phase: "signed-out", error: error instanceof Error ? error.message : fallbackMessage });
+      }
+      throw error;
+    }
+  };
+
   return ({
   phase: "booting",
   error: null,
@@ -274,77 +310,25 @@ export const useAppStore = create<AppState>((setRaw, get) => {
     });
     try {
       await get().refreshBootstrap({ force: true });
+      if (!get().online && cached && get().phase === "booting") set({ phase: "ready" });
       await get().refreshProductivity().catch(() => undefined);
       await get().retryOutbox();
       await get().reconcileBackgroundTransfers().catch(() => undefined);
     } catch (error) {
-      if (!cached) set({ phase: "error", error: error instanceof Error ? error.message : "Unable to load Snezhok" });
+      if (cached) {
+        if (get().phase === "booting") set({ phase: "ready" });
+      } else {
+        set({ phase: "error", error: error instanceof Error ? error.message : "Unable to load Snezhok" });
+      }
     }
   },
 
   signIn: async (username, password) => {
-    await terminalDataClear;
-    const operationEpoch = invalidateAccountOperations();
-    messageMutationDomain.reset();
-    set({ error: null });
-    try {
-      const result = await api.login(username.trim(), password);
-      if (accountEpoch !== operationEpoch) throw new StaleAccountOperationError();
-      await writeSession({
-        accessToken: result.accessToken,
-        refreshToken: result.refreshToken,
-        expiresAt: Date.now() + result.expiresIn * 1_000,
-        ownerId: result.user.id,
-      });
-      const evictedOwners = await rememberStoredAccount(getRuntimeSession()!, result.user);
-      await Promise.all(evictedOwners.map((ownerId) => clearBackgroundTransfersForOwner(ownerId)));
-      if (accountEpoch !== operationEpoch) {
-        throw new StaleAccountOperationError();
-      }
-      await ensureOfflineOwner(result.user.id);
-      if (accountEpoch !== operationEpoch || !getRuntimeSession()) throw new StaleAccountOperationError();
-      set({ me: result.user });
-      await get().refreshBootstrap({ force: true });
-      await get().refreshProductivity().catch(() => undefined);
-      ensureBackgroundWakeListener();
-      await get().reconcileBackgroundTransfers().catch(() => undefined);
-    } catch (error) {
-      if (accountEpoch === operationEpoch) {
-        await clearSession();
-        set({ phase: "signed-out", error: error instanceof Error ? error.message : "Sign in failed" });
-      }
-      throw error;
-    }
+    await completeAuth(() => api.login(username.trim(), password), "Sign in failed");
   },
 
   signUp: async (input) => {
-    await terminalDataClear;
-    const operationEpoch = invalidateAccountOperations();
-    messageMutationDomain.reset();
-    set({ error: null });
-    try {
-      const result = await api.register(input);
-      if (accountEpoch !== operationEpoch) throw new StaleAccountOperationError();
-      await writeSession({ accessToken: result.accessToken, refreshToken: result.refreshToken, expiresAt: Date.now() + result.expiresIn * 1_000, ownerId: result.user.id });
-      const evictedOwners = await rememberStoredAccount(getRuntimeSession()!, result.user);
-      await Promise.all(evictedOwners.map((ownerId) => clearBackgroundTransfersForOwner(ownerId)));
-      if (accountEpoch !== operationEpoch) {
-        throw new StaleAccountOperationError();
-      }
-      await ensureOfflineOwner(result.user.id);
-      if (accountEpoch !== operationEpoch || !getRuntimeSession()) throw new StaleAccountOperationError();
-      set({ me: result.user });
-      await get().refreshBootstrap({ force: true });
-      await get().refreshProductivity().catch(() => undefined);
-      ensureBackgroundWakeListener();
-      await get().reconcileBackgroundTransfers().catch(() => undefined);
-    } catch (error) {
-      if (accountEpoch === operationEpoch) {
-        await clearSession();
-        set({ phase: "signed-out", error: error instanceof Error ? error.message : "Registration failed" });
-      }
-      throw error;
-    }
+    await completeAuth(() => api.register(input), "Registration failed");
   },
 
   clearError: () => set({ error: null }),

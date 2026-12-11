@@ -1,15 +1,14 @@
 import { POOL_GEOMETRY, tracePoolShot, type PoolBall, type PoolLastShot, type PoolState } from "@snezhok/game-engine";
-import { Canvas, Circle as SkiaCircle, Group, Rect as SkiaRect, select, Text as SkiaText, useFont, type SkFont } from "@shopify/react-native-skia";
+import { Canvas, useFont } from "@shopify/react-native-skia";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type GestureResponderEvent, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import Animated, { cancelAnimation, Easing, runOnJS, useAnimatedProps, useDerivedValue, useSharedValue, withSequence, withTiming, type SharedValue } from "react-native-reanimated";
-import Svg, { Circle as SvgCircle, Line as SvgLine, Rect as SvgRect, Text as SvgText } from "react-native-svg";
+import Animated, { cancelAnimation, Easing, runOnJS, useAnimatedProps, useSharedValue, withSequence, withTiming } from "react-native-reanimated";
+import Svg, { Circle as SvgCircle, Line as SvgLine, Rect as SvgRect } from "react-native-svg";
 
 import { poolCueStrikeTiming, poolPlaybackDuration, poolPullPoint, poolShotFromPull } from "../../../domains/games/gamePresentation";
 import { usePalette } from "../../../hooks/usePalette";
+import { AnimatedSkiaPoolBall, buildPoolTracks, clamp, firstPocketEvent, POCKETS, PoolBallGlyph, sameShot } from "./PoolBoardPieces";
 
-const BALL_COLORS: Record<number, string> = { 1: "#F5D04C", 2: "#3479D2", 3: "#D64C49", 4: "#8255B7", 5: "#EA812B", 6: "#3B9B69", 7: "#7C2830", 8: "#17131A", 9: "#F5D04C", 10: "#3479D2", 11: "#D64C49", 12: "#8255B7", 13: "#EA812B", 14: "#3B9B69", 15: "#7C2830" };
-const POCKETS = POOL_GEOMETRY.pockets;
 const AnimatedCueLine = Animated.createAnimatedComponent(SvgLine);
 
 interface PoolPlayback {
@@ -18,13 +17,6 @@ interface PoolPlayback {
   finalBalls: PoolBall[];
   pocketed: number[];
   duration: number;
-}
-
-interface PoolBallTrack {
-  ball: PoolBall;
-  x: number[];
-  y: number[];
-  opacity: number[];
 }
 
 export const PoolBoard = memo(function PoolBoard({ state, meId, busy, run, language }: { state: PoolState; meId: string; busy: boolean; run: (action: string, payload?: Record<string, unknown>) => Promise<boolean>; language: "ru" | "en" }) {
@@ -111,37 +103,22 @@ export const PoolBoard = memo(function PoolBoard({ state, meId, busy, run, langu
   const visualCue = visualBalls.find((ball) => ball.id === 0) ?? cue;
   const staticCue = ballInHand ? { ...visualCue, x: activeCue.x, y: activeCue.y, pocketed: false } : visualCue;
   const gesture = useMemo(() => pull ? poolShotFromPull(activeCue, pull) : null, [activeCue, pull]);
-  const rawPoint = (event: GestureResponderEvent) => ({
-    x: event.nativeEvent.locationX / tableWidth,
-    y: event.nativeEvent.locationY / tableWidth,
+  const rawPoint = (e: GestureResponderEvent) => ({ x: e.nativeEvent.locationX / tableWidth, y: e.nativeEvent.locationY / tableWidth });
+  const boundedPoint = (e: GestureResponderEvent) => ({
+    x: clamp(e.nativeEvent.locationX / tableWidth, POOL_GEOMETRY.minX + POOL_GEOMETRY.ballRadius, POOL_GEOMETRY.maxX - POOL_GEOMETRY.ballRadius),
+    y: clamp(e.nativeEvent.locationY / tableWidth, POOL_GEOMETRY.minY + POOL_GEOMETRY.ballRadius, POOL_GEOMETRY.maxY - POOL_GEOMETRY.ballRadius),
   });
-  const boundedPoint = (event: GestureResponderEvent) => ({
-    x: clamp(event.nativeEvent.locationX / tableWidth, POOL_GEOMETRY.minX + POOL_GEOMETRY.ballRadius, POOL_GEOMETRY.maxX - POOL_GEOMETRY.ballRadius),
-    y: clamp(event.nativeEvent.locationY / tableWidth, POOL_GEOMETRY.minY + POOL_GEOMETRY.ballRadius, POOL_GEOMETRY.maxY - POOL_GEOMETRY.ballRadius),
-  });
-  const nearCue = (event: GestureResponderEvent) => {
-    if (!canPlay) return false;
-    const next = rawPoint(event);
-    return placing || Math.hypot(next.x - activeCue.x, next.y - activeCue.y) <= 0.07;
-  };
-  const startGesture = (event: GestureResponderEvent) => {
-    if (placing) {
-      gestureOrigin.current = null;
-      setCuePosition(boundedPoint(event));
-      return;
-    }
-    const next = rawPoint(event);
-    gestureOrigin.current = { ...next, pageX: event.nativeEvent.pageX, pageY: event.nativeEvent.pageY };
+  const nearCue = (e: GestureResponderEvent) => canPlay && (placing || Math.hypot(rawPoint(e).x - activeCue.x, rawPoint(e).y - activeCue.y) <= 0.07);
+  const startGesture = (e: GestureResponderEvent) => {
+    if (placing) { gestureOrigin.current = null; setCuePosition(boundedPoint(e)); return; }
+    const next = rawPoint(e);
+    gestureOrigin.current = { ...next, pageX: e.nativeEvent.pageX, pageY: e.nativeEvent.pageY };
     setPull(next);
   };
-  const moveGesture = (event: GestureResponderEvent) => {
-    if (placing) {
-      setCuePosition(boundedPoint(event));
-      return;
-    }
+  const moveGesture = (e: GestureResponderEvent) => {
+    if (placing) { setCuePosition(boundedPoint(e)); return; }
     const origin = gestureOrigin.current;
-    if (!origin) return;
-    setPull(poolPullPoint(origin, event.nativeEvent.pageX - origin.pageX, event.nativeEvent.pageY - origin.pageY, tableWidth));
+    if (origin) setPull(poolPullPoint(origin, e.nativeEvent.pageX - origin.pageX, e.nativeEvent.pageY - origin.pageY, tableWidth));
   };
   const finishGesture = () => {
     gestureOrigin.current = null;
@@ -337,96 +314,6 @@ export const PoolBoard = memo(function PoolBoard({ state, meId, busy, run, langu
     {state.lastShot?.foul ? <Text maxFontSizeMultiplier={1.2} style={[styles.foul, { color: palette.danger }]}>{language === "ru" ? "Фол · соперник ставит биток" : "Foul · ball in hand for the other player"}</Text> : null}
   </View>;
 });
-
-function PoolBallGlyph({ ball }: { ball: PoolBall }) {
-  const color = ball.id === 0 ? "#FFFDF7" : BALL_COLORS[ball.id] ?? "#17131A";
-  const x = clamp(ball.x, POOL_GEOMETRY.minX, POOL_GEOMETRY.maxX) * 1000;
-  const y = clamp(ball.y, POOL_GEOMETRY.minY, POOL_GEOMETRY.maxY) * 1000;
-  const radius = POOL_GEOMETRY.ballRadius * 1000;
-  return <>
-    <SvgCircle cx={x} cy={y} r={radius} fill={ball.kind === "stripe" ? "#FFFDF7" : color} stroke="#17131A" strokeWidth="2" />
-    {ball.kind === "stripe" ? <SvgRect x={x - radius + 1} y={y - 7} width={(radius - 1) * 2} height="14" rx="4" fill={color} /> : null}
-    {ball.id > 0 ? <SvgCircle cx={x} cy={y} r="7" fill="#FFFDF7" /> : null}
-    {ball.id > 0 ? <SvgText x={x} y={y + 3.3} fill="#17131A" fontSize="8" fontWeight="900" textAnchor="middle">{ball.id}</SvgText> : null}
-    <SvgCircle cx={x - radius * 0.32} cy={y - radius * 0.32} r={radius * 0.2} fill="rgba(255,255,255,0.48)" />
-  </>;
-}
-
-function AnimatedSkiaPoolBall({ track, progress, tableWidth, font }: { track: PoolBallTrack; progress: SharedValue<number>; tableWidth: number; font: SkFont | null }) {
-  const radius = POOL_GEOMETRY.ballRadius * tableWidth;
-  const color = track.ball.id === 0 ? "#FFFDF7" : BALL_COLORS[track.ball.id] ?? "#17131A";
-  const label = String(track.ball.id);
-  const labelBounds = font?.measureText(label);
-  const labelWidth = labelBounds?.width ?? 0;
-  const metrics = font?.getMetrics();
-  const labelBaselineOffset = metrics ? -(metrics.ascent + metrics.descent) / 2 : 0;
-  const sample = useDerivedValue(() => {
-    const last = track.x.length - 1;
-    const exact = Math.max(0, Math.min(last, progress.value * last));
-    const left = Math.floor(exact);
-    const right = Math.min(last, left + 1);
-    const fraction = exact - left;
-    const cx = ((track.x[left] ?? 0) + ((track.x[right] ?? 0) - (track.x[left] ?? 0)) * fraction) * tableWidth;
-    const cy = ((track.y[left] ?? 0) + ((track.y[right] ?? 0) - (track.y[left] ?? 0)) * fraction) * tableWidth;
-    const opacity = (track.opacity[left] ?? 0) + ((track.opacity[right] ?? 0) - (track.opacity[left] ?? 0)) * fraction;
-    return {
-      cx,
-      cy,
-      opacity,
-      stripeX: cx - radius * 0.94,
-      stripeY: cy - radius * 0.28,
-      spotRadius: radius * 0.43,
-      highlightX: cx - radius * 0.31,
-      highlightY: cy - radius * 0.31,
-      textX: cx - labelWidth / 2,
-      textY: cy + labelBaselineOffset,
-    };
-  }, [labelBaselineOffset, labelWidth, progress, radius, tableWidth, track.opacity, track.x, track.y]);
-  const cx = select(sample, "cx");
-  const cy = select(sample, "cy");
-
-  return <Group opacity={select(sample, "opacity")}>
-    <SkiaCircle cx={cx} cy={cy} r={radius} color={track.ball.kind === "stripe" ? "#FFFDF7" : color} />
-    <SkiaCircle cx={cx} cy={cy} r={radius} color="#17131A" style="stroke" strokeWidth={Math.max(0.7, radius * 0.12)} />
-    {track.ball.kind === "stripe" ? <SkiaRect x={select(sample, "stripeX")} y={select(sample, "stripeY")} width={radius * 1.88} height={radius * 0.56} color={color} /> : null}
-    {track.ball.id > 0 ? <SkiaCircle cx={cx} cy={cy} r={select(sample, "spotRadius")} color="#FFFDF7" /> : null}
-    {track.ball.id > 0 && font ? <SkiaText x={select(sample, "textX")} y={select(sample, "textY")} text={label} font={font} color="#17131A" /> : null}
-    <SkiaCircle cx={select(sample, "highlightX")} cy={select(sample, "highlightY")} r={radius * 0.2} color="rgba(255,255,255,0.5)" />
-  </Group>;
-}
-
-function buildPoolTracks(frames: PoolBall[][]): PoolBallTrack[] {
-  const first = frames[0] ?? [];
-  return first.map((ball) => ({
-    ball,
-    x: frames.map((frame) => frame.find((candidate) => candidate.id === ball.id)?.x ?? ball.x),
-    y: frames.map((frame) => frame.find((candidate) => candidate.id === ball.id)?.y ?? ball.y),
-    opacity: frames.map((frame) => frame.find((candidate) => candidate.id === ball.id)?.pocketed ? 0 : 1),
-  }));
-}
-
-function firstPocketEvent(frames: PoolBall[][], pocketed: number[], duration: number) {
-  if (frames.length < 2 || pocketed.length === 0) return null;
-  for (let index = 1; index < frames.length; index += 1) {
-    for (const id of pocketed) {
-      const before = frames[index - 1]?.find((ball) => ball.id === id);
-      const after = frames[index]?.find((ball) => ball.id === id);
-      if (before && after?.pocketed && !before.pocketed) {
-        return {
-          delay: Math.round((index / (frames.length - 1)) * duration),
-          pocket: nearestPocket(before),
-        };
-      }
-    }
-  }
-  return null;
-}
-
-function nearestPocket(ball: Pick<PoolBall, "x" | "y">) {
-  return POCKETS.reduce((nearest, pocket) => Math.hypot(ball.x - pocket[0], ball.y - pocket[1]) < Math.hypot(ball.x - nearest[0], ball.y - nearest[1]) ? pocket : nearest);
-}
-function sameShot(first: PoolLastShot, second: PoolLastShot) { return Math.abs(first.angle - second.angle) < 0.0001 && Math.abs(first.power - second.power) < 0.0001 && first.shooterId === second.shooterId; }
-function clamp(value: number, min: number, max: number) { return Math.max(min, Math.min(max, value)); }
 
 const styles = StyleSheet.create({
   root: { gap: 10 },

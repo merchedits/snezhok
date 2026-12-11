@@ -1,0 +1,9 @@
+/local.properties
+/.gradle/
+/.kotlin/
+/.idea/
+**/build/
+*.iml
+
+# Kotlin sources share the name used by the root's runtime-data ignore rule.
+!/app/src/main/java/xyz/merchedits/snezhok/nativeapp/data/
