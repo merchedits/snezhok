@@ -25,6 +25,7 @@ export function createAppStore() {
     readByStream: {} as Record<Id, Record<Id, number>>,
     deletedByStream: {} as Record<string, Record<Id, number>>,
     attachmentUpdates: {} as Record<Id, AttachmentLifecycleUpdate>,
+    historyFailed: {} as Record<string, boolean>,
     loadingByStream: {} as Record<string, boolean>,
     replyingTo: null as Message | null,
     editing: null as Message | null,

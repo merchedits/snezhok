@@ -12,7 +12,7 @@ android {
         applicationId = "xyz.merchedits.snezhok.next"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
+        versionCode = 2
         versionName = "5.0.0-alpha.1"
     }
     buildFeatures { compose = true }

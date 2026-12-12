@@ -6,6 +6,7 @@ import kittenWaveUrl from "../assets/stickers/wave.png";
 import { useLanguage, useT } from "../lib/i18n.js";
 import { useAppState } from "../state/store.js";
 import { useApp } from "../state/AppContext.js";
+import { useVisibleRead } from "../state/useVisibleRead.js";
 import { MessageRow } from "./MessageRow.js";
 import { EmptyState, IconButton, Spinner, formatDay } from "./ui.js";
 
@@ -15,7 +16,8 @@ function sameGroup(first: Message, second: Message) {
     && new Date(first.createdAt).toDateString() === new Date(second.createdAt).toDateString();
 }
 
-export const MessageList = memo(function MessageList({ serverMode, conversationKind, jump, onJump, onImage }: {
+export const MessageList = memo(function MessageList({ covered, serverMode, conversationKind, jump, onJump, onImage }: {
+  covered: boolean;
   serverMode: boolean;
   conversationKind?: ConversationKind | undefined;
   jump: { id: string } | null;
@@ -27,6 +29,8 @@ export const MessageList = memo(function MessageList({ serverMode, conversationK
   const { messages, loadingMessages, hasOlderMessages, loadOlder, findMessage, announce, me } = useApp(
     "messages", "loadingMessages", "hasOlderMessages", "loadOlder", "findMessage", "announce", "me",
   );
+  const { online, verified, retryHistory } = useApp("online", "verified", "retryHistory");
+  const failed = useAppState(({ selection, historyFailed }) => selection && historyFailed[`${selection.kind}:${selection.id}`]);
   const reduceMotion = useAppState((state) => Boolean(state.bootstrap?.settings.reducedMotion));
   const listRef = useRef<HTMLDivElement>(null);
   const started = useRef(false);
@@ -36,6 +40,9 @@ export const MessageList = memo(function MessageList({ serverMode, conversationK
   const requestedCursor = useRef<string | null>(null);
   const cursor = useAppState((state) => state.selection && state.cursors[`${state.selection.kind}:${state.selection.id}`]);
   const [awayFromBottom, setAwayFromBottom] = useState(false);
+  const unread = useAppState(({ bootstrap, selection }) => bootstrap?.conversations.find((chat) => chat.id === selection?.id)?.unreadCount ?? 0);
+  const [resolvedJump, setResolvedJump] = useState<typeof jump>(null);
+  useVisibleRead(messages, !covered && !awayFromBottom && (!jump || resolvedJump === jump));
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const selectMessage = useCallback((id: string) => setSelectedId((current) => current === id ? null : id), []);
@@ -48,8 +55,8 @@ export const MessageList = memo(function MessageList({ serverMode, conversationK
     paddingStart: hasOlderMessages ? 52 : 0,
     overscan: 6,
     anchorTo: "end",
-    followOnAppend: true,
-    scrollEndThreshold: 100,
+    followOnAppend: false,
+    scrollEndThreshold: 24,
   });
   const totalSize = virtualizer.getTotalSize();
   const latestMessage = messages.at(-1);
@@ -84,8 +91,13 @@ export const MessageList = memo(function MessageList({ serverMode, conversationK
     void findMessage(jump.id, () => active).then((index) => {
       if (!active) return;
       jumping.current = false;
-      if (index < 0) { announce(t("Message unavailable.")); return; }
+      if (index < 0) { setResolvedJump(jump); pinnedToBottomRef.current = !awayFromBottom; announce(t("Message unavailable.")); return; }
       virtualizer.scrollToIndex(index, { align: "center", behavior: reduceMotion || matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      const list = listRef.current;
+      const atEnd = list && (index === messages.length - 1 || list.scrollHeight <= list.clientHeight);
+      pinnedToBottomRef.current = Boolean(atEnd);
+      setAwayFromBottom(!atEnd);
+      setResolvedJump(jump);
       setHighlightedId(jump.id);
       highlight = window.setTimeout(() => setHighlightedId(null), 1600);
     });
@@ -94,9 +106,11 @@ export const MessageList = memo(function MessageList({ serverMode, conversationK
 
   const syncScroll = (element: HTMLDivElement, autoLoad: boolean) => {
     const gap = element.scrollHeight - element.clientHeight - element.scrollTop;
-    const away = gap > 240;
-    if (autoLoad) pinnedToBottomRef.current = gap <= 120;
-    setAwayFromBottom(pinnedToBottomRef.current ? false : away);
+    const away = gap > 24;
+    if (!jumping.current) {
+      pinnedToBottomRef.current = !away;
+      setAwayFromBottom(away);
+    }
     if (element.scrollTop >= 160) requestedCursor.current = null;
     else if (autoLoad && !jumping.current && started.current && cursor && requestedCursor.current !== cursor && !loadingMessages) {
       requestedCursor.current = cursor;
@@ -111,7 +125,7 @@ export const MessageList = memo(function MessageList({ serverMode, conversationK
     } else if (listRef.current) {
       syncScroll(listRef.current, false);
     }
-  }, [totalSize, virtualizer]);
+  }, [totalSize, virtualizer, virtualizer.scrollRect?.height]);
 
   return (
     <div className="transcript">
@@ -129,7 +143,11 @@ export const MessageList = memo(function MessageList({ serverMode, conversationK
         role="log"
         aria-label={t("Message history")}
       >
-        {messages.length === 0 && (loadingMessages ? <div className="message-loading"><Spinner label={t("Loading messages")} /></div>
+        {messages.length === 0 && (loadingMessages || (online && !verified) ? <div className="message-loading"><Spinner label={t("Loading messages")} /></div>
+          : failed || !online ? <div className="message-loading" role="status">
+            <span>{t(online ? "Could not load messages." : "Connect to load messages.")}</span>
+            {online && <button type="button" className="button button-secondary" onClick={() => void retryHistory()}>{t("Retry")}</button>}
+          </div>
           : <EmptyState illustration={<img className="empty-illustration" src={kittenWaveUrl} alt="" width={104} height={104} />} title={t("Start the conversation")} text={t("Send a message.")} />)}
         <div className="virtual-history" style={{ height: virtualizer.getTotalSize() }}>
           {hasOlderMessages && <button className="load-older" onClick={() => { requestedCursor.current = cursor ?? null; void loadOlder(); }} disabled={loadingMessages}>{loadingMessages ? <Spinner label={t("Loading older messages")} /> : t("Load older messages")}</button>}
@@ -149,14 +167,19 @@ export const MessageList = memo(function MessageList({ serverMode, conversationK
           })}
         </div>
       </div>
-      <IconButton label={t("Scroll to latest message")} className={`scroll-to-bottom ${awayFromBottom ? "is-visible" : ""}`}
+      {failed && online && messages.length > 0 && <button type="button" className="button button-secondary history-retry"
+        disabled={loadingMessages} onClick={() => void retryHistory()}>{t(loadingMessages ? "Loading messages" : "Refresh messages")}</button>}
+      <IconButton label={unread ? t("Go to latest, {count} unread", { count: unread }) : t("Scroll to latest message")} className={`scroll-to-bottom ${awayFromBottom ? "is-visible" : ""}`}
         tabIndex={awayFromBottom ? 0 : -1} aria-hidden={!awayFromBottom}
         onClick={() => {
-          pinnedToBottomRef.current = true;
-          setAwayFromBottom(false);
-          listRef.current?.focus({ preventScroll: true });
+          const list = listRef.current;
+          if (list && list.scrollHeight - list.clientHeight - list.scrollTop <= 24) {
+            pinnedToBottomRef.current = true;
+            setAwayFromBottom(false);
+          }
+          list?.focus({ preventScroll: true });
           virtualizer.scrollToEnd({ behavior: reduceMotion || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-        }}><ArrowDown /></IconButton>
+        }}><ArrowDown />{unread > 0 && <span aria-hidden="true" className="latest-count">{unread > 99 ? "99+" : unread}</span>}</IconButton>
     </div>
   );
 });

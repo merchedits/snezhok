@@ -48,6 +48,7 @@ export async function uploadChunkedFile(
         onProgress?.(Math.round((offset / Math.max(1, file.size)) * 100));
         break;
       } catch (err) {
+        if (signal?.aborted) throw err;
         attempts += 1;
         const status = deps.isHttpStatus(err);
         if (status === 409 && attempts <= 3) {

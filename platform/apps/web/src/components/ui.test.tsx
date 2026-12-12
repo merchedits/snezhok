@@ -5,7 +5,7 @@ import { Avatar, Toggle, formatDay } from "./ui.js";
 describe("shared UI primitives", () => {
   it("renders deterministic initials and presence semantics", () => {
     render(<Avatar name="Ada Lovelace" color="#123456" presence="online" />);
-    expect(screen.getByLabelText("Ada Lovelace")).toHaveTextContent("AD");
+    expect(screen.getByLabelText("Ada Lovelace")).toHaveTextContent("AL");
     expect(screen.getByLabelText("В сети")).toBeInTheDocument();
   });
 

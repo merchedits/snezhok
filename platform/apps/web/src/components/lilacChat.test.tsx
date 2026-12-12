@@ -19,7 +19,7 @@ vi.mock("../lib/api.js", () => ({
     me: (...a: any[]) => ms().me(...a),
     bootstrap: async () => ms().bootstrap,
     messages: async () => ({ items: ms().rows, nextCursor: null }),
-    markRead: async () => undefined,
+    markRead: vi.fn(async () => undefined),
     sendMessage: (...a: any[]) => ms().sendMessage(...a),
     updateConversationPreferences: (...a: any[]) => ms().updateConversationPreferences(...a),
     deleteMessage: (...a: any[]) => ms().deleteMessage(...a),
@@ -200,4 +200,80 @@ describe("Lilac chat interactions", () => {
     expect(fetch).toHaveBeenCalledWith(stickers.find((s) => s.id === "love")?.url);
     expect(composer).toHaveValue("Keep this draft");
   });
+});
+
+it("lets me write again while the first send is awaiting confirmation", async () => {
+  prepareTestShell(ms());
+  let finish!: () => void;
+  ms().sendMessage.mockImplementation((_kind, _id, body) => new Promise((resolve) => {
+    finish = () => resolve({ message: makeMessage(ms().bootstrap, body.text, 1, { clientId: body.clientId, sender: ms().bootstrap.me }) });
+  }));
+  render(<AppProvider><MountedShell /></AppProvider>);
+  const input = await screen.findByLabelText("Write a message");
+  fireEvent.change(input, { target: { value: "First" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(input).toHaveValue(""));
+  expect(input).not.toHaveAttribute("readonly");
+  fireEvent.change(input, { target: { value: "Second" } });
+  await act(async () => finish());
+  expect(input).toHaveValue("Second");
+  expect(ms().sendMessage).toHaveBeenCalledTimes(1);
+  expect(ms().outbox.size).toBe(0);
+});
+
+it("cancels a file transfer without sending the caption or losing the file", async () => {
+  prepareTestShell(ms());
+  ms().upload.mockImplementation(({ signal }) => new Promise((_resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason));
+  }));
+  const { container } = render(<AppProvider><MountedShell /></AppProvider>);
+  const input = await screen.findByLabelText("Write a message");
+  fireEvent.change(input, { target: { value: "Our trip" } });
+  fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File(["park"], "trip.txt", { type: "text/plain" })] } });
+  fireEvent.click(screen.getByLabelText("Send message"));
+  await waitFor(() => expect(ms().upload).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByText("Cancel upload"));
+  expect(ms().upload.mock.calls[0]![0].signal.aborted).toBe(true);
+  expect(input).toHaveValue("Our trip");
+  expect(screen.getByText("trip.txt")).toBeInTheDocument();
+  expect(ms().sendMessage).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByLabelText("Remove attachment"));
+  expect(screen.queryByText("trip.txt")).toBeNull();
+});
+
+it("leaves incoming messages unread while browsing history", async () => {
+  prepareTestShell(ms());
+  const { api } = await import("../lib/api.js");
+  vi.mocked(api.markRead).mockClear();
+  ms().rows = [makeMessage(ms().bootstrap, "Start", 1)];
+  render(<AppProvider><MountedShell /></AppProvider>);
+  const list = await screen.findByRole("log");
+  await waitFor(() => expect(api.markRead).toHaveBeenCalledWith("conversation", "chat-1", 1));
+  Object.defineProperty(list, "scrollHeight", { value: 2400 });
+  fireEvent.scroll(list, { target: { scrollTop: 600 } });
+  await act(async () => ms().listeners.get("*")!("message:created", makeMessage(ms().bootstrap, "Later", 2)));
+  expect(api.markRead).toHaveBeenCalledTimes(1);
+  fireEvent.scroll(list, { target: { scrollTop: 1760 } });
+  await waitFor(() => expect(api.markRead).toHaveBeenCalledWith("conversation", "chat-1", 2));
+});
+
+it("shows a queued text as waiting offline and sends it once on reconnect", async () => {
+  prepareTestShell(ms());
+  const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+  ms().sendMessage.mockImplementation(async (_kind, _id, body) => ({
+    message: makeMessage(ms().bootstrap, body.text, 1, { clientId: body.clientId, sender: ms().bootstrap.me }),
+  }));
+  render(<AppProvider><MountedShell /></AppProvider>);
+  const input = await screen.findByLabelText("Write a message");
+  online.mockReturnValue(false);
+  fireEvent(window, new Event("offline"));
+  fireEvent.change(input, { target: { value: "On the train" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(await screen.findByLabelText("Waiting for connection")).toBeInTheDocument();
+  expect(ms().sendMessage).not.toHaveBeenCalled();
+  online.mockReturnValue(true);
+  fireEvent(window, new Event("online"));
+  await waitFor(() => expect(ms().outbox.size).toBe(0));
+  expect(ms().sendMessage).toHaveBeenCalledTimes(1);
+  expect(within(screen.getByRole("log")).getAllByText("On the train")).toHaveLength(1);
 });

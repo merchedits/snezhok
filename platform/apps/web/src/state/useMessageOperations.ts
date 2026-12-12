@@ -55,10 +55,13 @@ export function useMessageOperations(store: AppStore, { sessionGeneration, owner
           return {
             messagesByStream: { ...state.messagesByStream, [key]: unique },
             cursors: { ...state.cursors, [key]: page.nextCursor },
+            historyFailed: { ...state.historyFailed, [key]: false },
           };
         });
       } catch (error) {
-        if (sessionIsActive(generation, ownerId) && !(store.getState().messagesByStream[key]?.length)) announce(userMessage(error));
+        if (!sessionIsActive(generation, ownerId)) return;
+        if (cursor) announce("Could not load older messages. Try again.");
+        else store.setState(({ historyFailed }) => ({ historyFailed: { ...historyFailed, [key]: true } }));
       } finally {
         pageLoads.current.delete(requestKey);
         if (sessionIsActive(generation, ownerId)) store.setState(({ loadingByStream }) => ({ loadingByStream: { ...loadingByStream, [key]: false } }));
@@ -85,29 +88,6 @@ export function useMessageOperations(store: AppStore, { sessionGeneration, owner
   useEffect(() => {
     if (selection && status === "ready" && verified) void loadMessages(selection);
   }, [loadMessages, selection, status, verified]);
-
-  useEffect(() => {
-    if (!verified || !selection) return;
-    const key = selectionKey(selection);
-    let latestRequested = 0;
-    const markLatest = () => {
-      const { messagesByStream, view, online, drawerOpen } = store.getState();
-      if (document.hidden || view !== "stream" || !online || (drawerOpen && window.matchMedia?.("(max-width: 679px)").matches)) return;
-      const last = messagesByStream[key]?.findLast((row) => !row.pending && !row.failed && !row.deletedAt);
-      if (!last || last.sequence <= latestRequested) return;
-      latestRequested = last.sequence;
-      void api.markRead(selection.kind, selection.id, last.sequence).catch(() => {
-        if (latestRequested === last.sequence) latestRequested = 0;
-      });
-    };
-    markLatest();
-    const unsubscribe = store.subscribe((state, previous) => {
-      if (state.messagesByStream[key] !== previous.messagesByStream[key] || state.view !== previous.view || state.drawerOpen !== previous.drawerOpen ||
-        state.socketConnected !== previous.socketConnected || state.online !== previous.online) markLatest();
-    });
-    document.addEventListener("visibilitychange", markLatest);
-    return () => { unsubscribe(); document.removeEventListener("visibilitychange", markLatest); };
-  }, [selection, store, verified]);
 
   const loadOlder = useCallback(async () => {
     const { selection, cursors } = store.getState();
@@ -158,7 +138,7 @@ export function useMessageOperations(store: AppStore, { sessionGeneration, owner
     return -1;
   }, [loadMessages, store]);
 
-  const sendMessage = useCallback(async ({ text, kind, attachments }: { text: string; kind: MessageKind; attachments: Attachment[] }) => {
+  const sendMessage = useCallback(async ({ text, kind, attachments }: { text: string; kind: MessageKind; attachments: Attachment[] }, queued?: () => void) => {
     const { selection, bootstrap, replyingTo } = store.getState();
     if (!selection || !bootstrap?.me) return;
     if (navigator.onLine && !store.getState().verified) throw new Error("Session not yet verified");
@@ -183,8 +163,8 @@ export function useMessageOperations(store: AppStore, { sessionGeneration, owner
       editedAt: null,
       deletedAt: null,
       pinnedAt: null,
-      pending: navigator.onLine,
-      failed: !navigator.onLine,
+      pending: true,
+      failed: false,
     };
     const outbox: OutboxEntry = {
       clientId, streamId: selection.id, streamKind: selection.kind, text, kind,
@@ -207,7 +187,8 @@ export function useMessageOperations(store: AppStore, { sessionGeneration, owner
       void cacheMessages(key, next);
       return { ...current, [key]: next };
     });
-    setReplyingTo(null);
+    setReplyingTo((current) => current === replyingTo ? null : current);
+    queued?.();
     if (!navigator.onLine) return;
     let result: { message: Message };
     try {
@@ -358,7 +339,7 @@ export function useMessageOperations(store: AppStore, { sessionGeneration, owner
         await removeOutbox(entry.clientId).catch((error) => announce("Message sent, but offline queue cleanup failed: {error}", { error: userMessage(error) }));
       } catch (error) {
         if (!sessionIsActive(generation, ownerId)) return;
-        setMessagesByStream((current) => ({ ...current, [key]: (current[key] || []).map((item) => item.clientId === entry.clientId ? { ...item, pending: false, failed: true } : item) }));
+        setMessagesByStream((current) => ({ ...current, [key]: (current[key] || []).map((item) => item.id === entry.clientId ? { ...item, pending: false, failed: true } : item) }));
         if (isPermanentOutboxFailure(error)) {
           await removeOutbox(entry.clientId).catch((storageError) => announce("Offline queue cleanup failed: {error}", { error: userMessage(storageError) }));
         } else {
@@ -383,7 +364,7 @@ export function useMessageOperations(store: AppStore, { sessionGeneration, owner
         const next = { ...current };
         for (const entry of entries) {
           const key = `${entry.streamKind}:${entry.streamId}`;
-          next[key] = mergeMessage(next[key] || [], { ...entry.optimistic, pending: navigator.onLine, failed: !navigator.onLine });
+          next[key] = mergeMessage(next[key] || [], { ...entry.optimistic, pending: true, failed: false });
         }
         return next;
       });

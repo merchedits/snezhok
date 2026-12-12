@@ -4,7 +4,7 @@ import type { Attachment, ConversationSummary, UserSummary } from "@snezhok/cont
 import { useT } from "../lib/i18n.js";
 import { useApp } from "../state/AppContext.js";
 import { useCall } from "../state/CallContext.js";
-import { Avatar, ConversationAvatar, conversationTitle, ConnectionNotice, EmptyState, IconButton } from "./ui.js";
+import { Avatar, ConversationAvatar, conversationTitle, ConfirmDialog, ConnectionNotice, EmptyState, IconButton } from "./ui.js";
 import { ImageLightbox } from "./ImageLightbox.js";
 import { TypingLine } from "./TypingLine.js";
 import { Composer } from "./Composer.js";
@@ -21,14 +21,12 @@ export function ChatView({ searchJump = null }: { searchJump?: { id: string; str
   const app = useApp("bootstrap", "selection", "verified", "online", "socketConnected", "pinsOpen", "infoOpen", "setDrawerOpen", "setPinsOpen", "setInfoOpen");
   const call = useCall();
   const [jump, setJump] = useState<{ id: string; streamId: string | undefined } | null>(null);
+  const [switchCall, setSwitchCall] = useState<{ stream: string; from: string; video: boolean } | null>(null);
   const [localSearchOpen, setLocalSearchOpen] = useState(false);
   useEffect(() => { setJump(searchJump); }, [searchJump]);
   const [dragging, setDragging] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
-  const columnRef = useRef<HTMLDivElement>(null);
-  const topOverlayRef = useRef<HTMLDivElement>(null);
-  const bottomOverlayRef = useRef<HTMLDivElement>(null);
   const dragDepth = useRef(0);
   const [droppedFiles, setDroppedFiles] = useState<File[]>([]);
   const [image, setImage] = useState<Attachment | null>(null);
@@ -37,7 +35,13 @@ export function ChatView({ searchJump = null }: { searchJump?: { id: string; str
   const closeImage = useCallback(() => setImage(null), []);
 
   const closeMore = useCallback(() => setMoreOpen(false), []);
-  useEffect(closeMore, [closeMore, streamId]);
+  useEffect(() => {
+    closeMore();
+    setImage(null);
+    setLocalSearchOpen(false);
+    setSwitchCall(null);
+  }, [closeMore, streamId]);
+  useEffect(() => { setSwitchCall(null); }, [call.roomId]);
   useDismissPopover(moreRef, moreOpen, closeMore);
 
   const data = app.bootstrap!;
@@ -46,30 +50,6 @@ export function ChatView({ searchJump = null }: { searchJump?: { id: string; str
   const channel = selection?.kind === "channel" ? data.channels.find((item) => item.id === selection.id) : undefined;
   const pins = usePinnedMessages(channel?.kind === "voice" ? null : selection, app.verified && app.online, app.socketConnected);
   const latestPin = pins.messages[0];
-  const hasLatestPin = Boolean(latestPin);
-
-  useEffect(() => {
-    const column = columnRef.current;
-    const topEl = topOverlayRef.current;
-    const bottomEl = bottomOverlayRef.current;
-    if (!column) return;
-    const sync = () => {
-      if (topEl) {
-        const height = Math.ceil(topEl.getBoundingClientRect().height);
-        if (height > 0) column.style.setProperty("--chat-top-inset", `${height}px`);
-      }
-      if (bottomEl) {
-        const height = Math.ceil(bottomEl.getBoundingClientRect().height);
-        if (height > 0) column.style.setProperty("--chat-bottom-inset", `${height}px`);
-      }
-    };
-    sync();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(sync);
-    if (topEl) observer.observe(topEl);
-    if (bottomEl) observer.observe(bottomEl);
-    return () => observer.disconnect();
-  }, [streamId, hasLatestPin, app.online, app.socketConnected]);
 
   if (!selection) return <EmptyState icon={<MessageCircleReply />} text={t("No conversation selected.")} />;
   if (channel?.kind === "voice") return <VoiceChannelView />;
@@ -77,6 +57,11 @@ export function ChatView({ searchJump = null }: { searchJump?: { id: string; str
   const title = conversation ? conversationTitle(conversation, t) : channel?.name || t("Conversation");
   const other = conversation?.kind === "direct" ? conversation.participants.find((member) => member.id !== data.me.id) : undefined;
   const subtitle = other ? presenceText(other, t) : channel?.topic || (conversation?.kind === "group" ? t("{count} members", { count: conversation.participants.length }) : "");
+  const startCall = (video: boolean) => {
+    if (call.roomId === selection.id) call.setSurfaceOpen(true);
+    else if (call.roomId) setSwitchCall({ stream: selection.id, from: call.roomId, video });
+    else void call.join(selection.id, title, { video });
+  };
   const isOnlinePresence = Boolean(other && other.presence === "online" && !other.statusText);
 
   return (
@@ -98,22 +83,23 @@ export function ChatView({ searchJump = null }: { searchJump?: { id: string; str
       }}>
       {dragging && <div className="file-drop-overlay" role="status"><Download />{t("Drop files to attach")}</div>}
       <div className="chat-content-row">
-        <div className="message-column" ref={columnRef}>
-          <div className="chat-top-overlay" ref={topOverlayRef}>
+        <div className="message-column">
+          <div className="chat-top-overlay">
             <header className="content-header">
               <IconButton label={t("Back to chats")} className="mobile-only" onClick={() => app.setDrawerOpen(true)}><ArrowLeft /></IconButton>
               <button type="button" className="header-title header-identity" aria-label={t("Conversation information")} aria-expanded={app.infoOpen} onClick={() => { app.setPinsOpen(false); app.setInfoOpen(!app.infoOpen); }}>
                 {channel ? <Hash /> : <ConversationAvatar saved={conversation?.saved} user={other} name={title} url={conversation?.avatarUrl} size={44} presence={other?.presence} />}
                 <span>
                   <strong>{title}</strong>
+                  <TypingLine />
                   {subtitle && <small className={isOnlinePresence ? "presence-label is-online" : undefined}>{subtitle}</small>}
                 </span>
               </button>
               <div className="header-actions">
                 {conversation && !conversation.saved && (
                   <>
-                    <IconButton label={t("Start voice call")} disabled={!app.verified} onClick={() => void call.join(conversation.id, title)}><Phone /></IconButton>
-                    <IconButton label={t("Start video call")} className="header-action-desktop" disabled={!app.verified} onClick={() => void call.join(conversation.id, title, { video: true })}><Video /></IconButton>
+                    <IconButton label={t("Start voice call")} disabled={!app.verified || !app.online} onClick={() => startCall(false)}><Phone /></IconButton>
+                    <IconButton label={t("Start video call")} className="header-action-desktop" disabled={!app.verified || !app.online} onClick={() => startCall(true)}><Video /></IconButton>
                   </>
                 )}
                 <IconButton label={t("Search in chat")} className="header-action-desktop" onClick={() => setLocalSearchOpen(true)}><Search /></IconButton>
@@ -123,7 +109,7 @@ export function ChatView({ searchJump = null }: { searchJump?: { id: string; str
                     <div className="header-more-menu" role="group" aria-label={t("More actions")}>
                       {conversation && <ConversationPreferences conversation={conversation} onChoose={closeMore} />}
                       {conversation && !conversation.saved && (
-                        <button type="button" className="header-menu-mobile" disabled={!app.verified} onClick={() => { setMoreOpen(false); void call.join(conversation.id, title, { video: true }); }}>
+                        <button type="button" className="header-menu-mobile" disabled={!app.verified || !app.online} onClick={() => { setMoreOpen(false); startCall(true); }}>
                           <Video aria-hidden="true" /><span>{t("Start video call")}</span>
                         </button>
                       )}
@@ -149,15 +135,18 @@ export function ChatView({ searchJump = null }: { searchJump?: { id: string; str
             </div>}
             <ConnectionNotice online={app.online} socketConnected={app.socketConnected} />
           </div>
-          <MessageList key={selection.id} serverMode={selection.kind === "channel"} conversationKind={conversation?.kind} jump={jump?.streamId === selection.id ? jump : null} onJump={jumpTo} onImage={setImage} />
-          <div className="chat-bottom-overlay" ref={bottomOverlayRef}>
-            <TypingLine />
+          <MessageList covered={Boolean(call.surfaceOpen || image || localSearchOpen || switchCall)} key={selection.id} serverMode={selection.kind === "channel"} conversationKind={conversation?.kind} jump={jump?.streamId === selection.id ? jump : searchJump?.streamId === selection.id ? searchJump : null} onJump={jumpTo} onImage={setImage} />
+          <div className="chat-bottom-overlay">
             <Composer droppedFiles={droppedFiles} />
           </div>
         </div>
         {app.infoOpen && <InfoDrawer title={title} conversation={conversation} peer={other} topic={channel?.topic || ""} />}
         {app.pinsOpen && <PinsDrawer onJump={jumpTo} pins={pins} />}
       </div>
+      {switchCall && switchCall.stream === streamId && switchCall.from === call.roomId && <ConfirmDialog
+        title={t("Switch calls?")} body={t("You’ll leave the call with {current} and call {next}.", { current: call.title, next: title })}
+        confirmLabel={t("Leave and call")} onCancel={() => setSwitchCall(null)}
+        onConfirm={() => { setSwitchCall(null); void call.join(switchCall.stream, title, { video: switchCall.video }); }} />}
       {localSearchOpen && <SearchDialog streamId={selection.id} onClose={() => setLocalSearchOpen(false)} onMessage={(message) => jumpTo(message.id)} />}
       {image && <ImageLightbox attachment={image} onClose={closeImage} />}
     </section>

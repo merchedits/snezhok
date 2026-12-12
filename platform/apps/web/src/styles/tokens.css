@@ -33,33 +33,34 @@
 
 :root {
   color-scheme: light;
-  --canvas-bg: light-dark(#EAE6F3, #0E0E0E);
+  --canvas-bg: light-dark(#F1EDF8, #171220);
   --page: light-dark(#F5F3F9, #141414);
   --paper: light-dark(#FAF9FC, #171717);
-  --surface: light-dark(#FFFFFF, #212121);
+  --surface: light-dark(#FFFFFF, #2A2136);
   --surface-elevated: light-dark(#FFFFFF, #2B2B2B);
   --surface-subtle: light-dark(#F4F4F5, #2C2C2C);
-  --ink: light-dark(#111111, #FFFFFF);
-  --muted: light-dark(#63696E, #AAAAAA);
+  --ink: light-dark(#251D30, #F8F2FC);
+  --muted: light-dark(#675A73, #C4B6CF);
   --line: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.08));
   --field-border: light-dark(rgba(0, 0, 0, 0.34), rgba(255, 255, 255, 0.35));
   --hover: light-dark(rgba(0, 0, 0, 0.045), rgba(255, 255, 255, 0.06));
   --selected: #6C50CB;
-  --action: light-dark(#6549C9, #AA97FF);
+  --selected-chat: light-dark(#EDE6FF, #423056);
+  --action: light-dark(#623AA3, #D7B9FF);
   --action-hover: light-dark(#5234B4, #C4B7FF);
   --action-soft: light-dark(rgba(123, 97, 255, 0.12), rgba(135, 116, 225, 0.16));
   --action-fill: #6C50CB;
   --action-fill-hover: #5C40B4;
   --on-action: #FFFFFF;
   --incoming: var(--surface);
-  --outgoing: linear-gradient(140deg, light-dark(#EFE8FF, #6A4FBF), light-dark(#EFE8FF, #5A439F));
-  --outgoing-ink: light-dark(#111111, #FFFFFF);
+  --outgoing: light-dark(#E7DCFF, #513980);
+  --outgoing-ink: light-dark(#251D30, #F8F2FC);
   --outgoing-meta: light-dark(#54456E, rgba(255, 255, 255, 0.86));
   --outgoing-check: light-dark(#5B40BC, rgba(255, 255, 255, 0.9));
   --outgoing-quote: light-dark(rgba(123, 97, 255, 0.12), rgba(255, 255, 255, 0.14));
   --outgoing-quote-ink: light-dark(#5234B4, #FFFFFF);
   --hero: light-dark(#E9DFFF, #30264D);
-  --wallpaper-ink: light-dark(rgba(118, 106, 200, 0.19), rgba(135, 116, 225, 0.26));
+  --wallpaper-ink: light-dark(rgba(118, 106, 200, 0.12), rgba(162, 137, 212, 0.14));
   --date-pill-bg: light-dark(rgba(30, 26, 42, 0.65), rgba(0, 0, 0, 0.65));
   --online-ink: light-dark(#187849, #4AD991);
   --online-fill: light-dark(rgba(31, 157, 99, 0.12), rgba(74, 217, 145, 0.14));
@@ -129,6 +130,7 @@
 /* Fallback color tokens for Safari <17.5 / older browsers lacking CSS light-dark(). */
 @supports not (color: light-dark(white, black)) {
   :root {
+    --selected-chat: var(--action-soft);
     --canvas-bg: #EAE6F3; --page: #F5F3F9; --paper: #FAF9FC;
     --surface: #FFFFFF; --surface-elevated: #FFFFFF; --surface-subtle: #F4F4F5;
     --ink: #111111; --muted: #63696E; --line: rgba(0, 0, 0, 0.08);

@@ -96,10 +96,10 @@ describe("Lilac shell, auth, inbox, directory, and privacy", () => {
 
   it("renders the offline banner with the stock Lucide CloudOff icon in both languages", () => {
     const { container, rerender } = render(<LanguageContext.Provider value="ru"><ConnectionNotice online={false} socketConnected={false} /></LanguageContext.Provider>);
-    expect(screen.getByRole("status")).toHaveTextContent("Нет подключения. Новые сообщения пока не отправляются.");
+    expect(screen.getByRole("status")).toHaveTextContent("Нет сети. Текстовые сообщения отправятся после подключения.");
     expect(container.querySelector("svg.lucide-cloud-off")).toBeInTheDocument();
     rerender(<LanguageContext.Provider value="en"><ConnectionNotice online={false} socketConnected={false} /></LanguageContext.Provider>);
-    expect(screen.getByRole("status")).toHaveTextContent("You’re offline. New messages can’t be sent yet.");
+    expect(screen.getByRole("status")).toHaveTextContent("Offline. Text messages will send when you reconnect.");
   });
 
   it("keeps delivery status inside the bubble and failure controls outside and retries a failed send without duplicating it", async () => {

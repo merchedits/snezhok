@@ -1,4 +1,4 @@
-import { FileText, Image, RefreshCw, X } from "lucide-react";
+import { FileText, Image, X } from "lucide-react";
 import type { Attachment, UploadQuality } from "@snezhok/contracts";
 import { useT } from "../lib/i18n.js";
 import { formatBytes } from "../lib/media.js";
@@ -19,13 +19,15 @@ export function ComposerAttachments({
   drafts,
   quality,
   onQualityChange,
-  onRetry,
+  busy,
+  cancel,
   onRemove,
 }: {
   drafts: AttachmentDraft[];
   quality: UploadQuality;
   onQualityChange: (next: UploadQuality) => void;
-  onRetry: (id: string) => void;
+  busy: boolean;
+  cancel: () => void;
   onRemove: (id: string) => void;
 }) {
   const t = useT();
@@ -40,12 +42,14 @@ export function ComposerAttachments({
     <div className="attachment-tray">
       <div className="attachment-tray-heading">
         <strong>{t(drafts.length === 1 ? "{count} attachment" : "{count} attachments", { count: drafts.length })}</strong>
-        <label>
+        {busy && drafts.some((draft) => draft.status === "uploading" || draft.status === "processing")
+          ? <button type="button" className="button button-secondary" onClick={cancel}>{t("Cancel upload")}</button>
+          : <label>
           {t("Quality")}
-          <select value={quality} onChange={(event) => onQualityChange(event.target.value as UploadQuality)}>
+          <select disabled={busy} value={quality} onChange={(event) => onQualityChange(event.target.value as UploadQuality)}>
             {qualityOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select>
-        </label>
+        </label>}
       </div>
       <div className="attachment-drafts">
         {drafts.map((draft) => (
@@ -59,9 +63,7 @@ export function ComposerAttachments({
               {draft.status !== "ready" && <progress max={100} value={draft.progress} />}
               {draft.error && <small className="error-text">{draft.error}</small>}
             </span>
-            {draft.status === "failed"
-              ? <IconButton label={t("Retry")} onClick={() => onRetry(draft.id)}><RefreshCw /></IconButton>
-              : <IconButton label={t("Remove attachment")} onClick={() => onRemove(draft.id)}><X /></IconButton>}
+            <IconButton disabled={busy} label={t("Remove attachment")} onClick={() => onRemove(draft.id)}><X /></IconButton>
           </div>
         ))}
       </div>

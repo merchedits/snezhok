@@ -14,7 +14,7 @@ import { useCall } from "./state/CallContext.js";
 import { CallSurface } from "./components/CallSurface.js";
 import { ChatView } from "./components/ChatView.js";
 import { FriendsView } from "./components/FriendsView.js";
-import { Navigation } from "./components/Navigation.js";
+import { CompactCallBar, Navigation } from "./components/Navigation.js";
 import { Settings } from "./components/Settings.js";
 import { ConnectionNotice, EmptyState, IconButton, Spinner } from "./components/ui.js";
 import { useApp } from "./state/AppContext.js";
@@ -115,7 +115,9 @@ export function App() {
       <DesktopTitlebar online={app.online} socketConnected={app.socketConnected} signedIn />
       <div className={`app-shell ${productCapabilities.servers ? "has-server-rail" : ""} ${inboxOpen ? "is-inbox" : ""}`}>
         <Navigation onMessage={openMessage} />
-        <main className="main-pane">{app.view === "friends" ? <FriendsView /> : app.selection ? <ChatView searchJump={messageJump} /> : <section className="chat-view">
+        <main className="main-pane">
+          {!inboxOpen && call.roomId && !call.surfaceOpen && <div className="mobile-call"><CompactCallBar /></div>}
+          {app.view === "friends" ? <FriendsView /> : app.selection ? <ChatView searchJump={messageJump} /> : <section className="chat-view">
           <header className="content-header mobile-only">
             <IconButton label={t("Back to chats")} onClick={() => app.setDrawerOpen(true)}><ArrowLeft /></IconButton>
             <div className="header-title"><strong><span lang="ru">Снежок</span></strong></div>

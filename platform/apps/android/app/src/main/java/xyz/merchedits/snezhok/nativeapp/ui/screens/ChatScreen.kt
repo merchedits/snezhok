@@ -16,6 +16,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -87,6 +88,7 @@ fun ChatScreen(
     val quote = remember(reply) { reply?.let { parse<MessagePreview>(it) } }
     val latest = messages.firstOrNull { it.sequence != Long.MAX_VALUE }
     val anchor = jump ?: target
+    val followDistance = with(LocalDensity.current) { 24.dp.roundToPx() }
 
     DisposableEffect(playback) { onDispose { playback.stop() } }
     LaunchedEffect(active) {
@@ -137,7 +139,7 @@ fun ChatScreen(
     }
     LaunchedEffect(messages.firstOrNull()?.stableKey(), active) {
         if (active && through == Long.MAX_VALUE && anchor == null && list.firstVisibleItemIndex == 0 &&
-            list.firstVisibleItemScrollOffset < 24
+            list.firstVisibleItemScrollOffset <= followDistance
         ) list.requestScrollToItem(0)
     }
     LaunchedEffect(marked) {
@@ -184,8 +186,9 @@ fun ChatScreen(
             pinsBusy = false
         }
     }
-    val viewingLatest by remember(list, through, anchor) {
-        derivedStateOf { through == Long.MAX_VALUE && anchor == null && list.firstVisibleItemIndex == 0 }
+    val viewingLatest by remember(list, through, anchor, followDistance) {
+        derivedStateOf { through == Long.MAX_VALUE && anchor == null &&
+            list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= followDistance }
     }
     LaunchedEffect(latest?.sequence, viewingLatest, online, active) {
         if (!active || !online || !viewingLatest || latest == null) return@LaunchedEffect
@@ -319,12 +322,10 @@ fun ChatScreen(
                     }
                 }
             }
-            val showLatest by remember(list, through) { derivedStateOf { list.firstVisibleItemIndex > 3 || through != Long.MAX_VALUE } }
-            androidx.compose.animation.AnimatedVisibility(showLatest, Modifier.align(Alignment.BottomEnd).padding(12.dp),
+            val showLatest = !viewingLatest && messages.isNotEmpty() && anchor == null
+            androidx.compose.animation.AnimatedVisibility(showLatest, Modifier.align(Alignment.BottomEnd).padding(20.dp),
                 enter = if (reduced) EnterTransition.None else fadeIn(), exit = if (reduced) ExitTransition.None else fadeOut()) {
-                SmallFloatingActionButton(::goLatest, containerColor = colors.selected, contentColor = colors.action) {
-                    Glyph(R.drawable.lilac_arrow_down, tr("Go to latest", "К последним сообщениям"))
-                }
+                LatestButton(conversation?.unreadCount ?: 0, ::goLatest)
             }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
         }
@@ -353,3 +354,20 @@ fun ChatScreen(
     attachment?.takeIf { active }?.let { MediaViewerDialog(graph, account, it) { attachment = null } }
 }
 
+
+@Composable
+private fun LatestButton(unread: Int, onClick: () -> Unit) {
+    val colors = LocalLilac.current
+    val label = tr("Go to latest", "К последним сообщениям")
+    BadgedBox(badge = {
+        if (unread > 0) Badge(containerColor = colors.action, contentColor = colors.onAction) {
+            Text(if (unread > 99) "99+" else unread.toString())
+        }
+    }) {
+        FloatingActionButton(onClick, Modifier.size(48.dp), shape = androidx.compose.foundation.shape.CircleShape,
+            containerColor = colors.surface, contentColor = colors.action) {
+            Glyph(R.drawable.lilac_arrow_down, if (unread > 0)
+                tr("$label, $unread unread", "$label, непрочитанных: $unread") else label)
+        }
+    }
+}

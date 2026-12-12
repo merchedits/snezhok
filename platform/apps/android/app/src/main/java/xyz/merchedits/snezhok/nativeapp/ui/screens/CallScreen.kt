@@ -21,6 +21,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,18 +60,19 @@ fun IncomingCallOverlay(graph: AppGraph, account: String, incoming: IncomingCall
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     val pulse = pulsingValue()
-                    Box(Modifier.size(174.dp), contentAlignment = Alignment.Center) {
-                        Canvas(Modifier.fillMaxSize()) {
+                    val compact = LocalConfiguration.current.screenHeightDp < 500
+                    Box(Modifier.size(if (compact) 72.dp else 174.dp), contentAlignment = Alignment.Center) {
+                        if (!compact) Canvas(Modifier.fillMaxSize()) {
                             drawCircle(lavender.copy(alpha = .24f * (1f - .50f * pulse)), radius = (59 + 8 * pulse).dp.toPx(), style = Stroke(1.dp.toPx()))
                             drawCircle(lavender.copy(alpha = .18f * (1f - .50f * pulse)), radius = (74 + 9 * pulse).dp.toPx(), style = Stroke(1.dp.toPx()))
                         }
-                        Avatar(graph, account, name, photo, 96, identity = incoming.stream)
+                        Avatar(graph, account, name, photo, if (compact) 64 else 96, identity = incoming.stream)
                     }
-                    Text(name, style = MaterialTheme.typography.headlineLarge, textAlign = TextAlign.Center)
+                    Text(name, style = MaterialTheme.typography.headlineLarge, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(tr("Incoming call", "Входящий звонок"), color = secondary)
                 }
             }
-            Row(Modifier.fillMaxWidth().widthIn(max = 440.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+            Row(Modifier.widthIn(max = 440.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 CallControl(R.drawable.p_phone_disconnect, tr("Decline", "Отклонить"), red, Color(0xFF171220), size = 64.dp) { controller.decline() }
                 CallControl(R.drawable.p_phone, tr("Answer", "Ответить"), Color(0xFF2E9E6E), stage, size = 64.dp) { answer(false) }
                 CallControl(R.drawable.p_video_camera, tr("Video", "Видео"), Color(0xFF623AA3), white, size = 64.dp) { answer(true) }
@@ -89,7 +91,8 @@ fun CallScreen(controller: CallController, call: ActiveCall) {
         if (it) controller.toggleCamera() else controller.error(CallError.Camera)
     }
     val bluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { audioMenu = true }
-    val ready = call.connection != CallConnection.Connecting
+    val ready = call.connection == CallConnection.Connected
+    val portrait = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
     val room = call.room
     Surface(Modifier.fillMaxSize(), color = stage, contentColor = white) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -121,6 +124,17 @@ fun CallScreen(controller: CallController, call: ActiveCall) {
                                     localMuted = call.peers.first().key in call.localMutedKeys,
                                     onToggleLocalMute = { controller.togglePeerLocalMute(call.peers.first().key) },
                                 )
+                                call.peers.size == 2 && portrait && screenPeer == null -> Column(
+                                    Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    call.peers.forEach { peer ->
+                                        key(peer.key) {
+                                            PeerTile(room, peer, Modifier.weight(1f).fillMaxWidth(),
+                                                localMuted = peer.key in call.localMutedKeys,
+                                                onToggleLocalMute = { controller.togglePeerLocalMute(peer.key) })
+                                        }
+                                    }
+                                }
                                 call.peers.size <= 4 -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     call.peers.chunked(2).forEach { pair ->
                                         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -133,7 +147,7 @@ fun CallScreen(controller: CallController, call: ActiveCall) {
                                                     )
                                                 }
                                             }
-                                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                            if (pair.size == 1 && call.peers.size > 1) Spacer(Modifier.weight(1f))
                                         }
                                     }
                                 }
@@ -177,15 +191,15 @@ fun CallScreen(controller: CallController, call: ActiveCall) {
                         if (call.muted) tr("Unmute", "Вкл. микрофон") else tr("Mute", "Микрофон"),
                         if (call.muted) white else banner, if (call.muted) Color(0xFF97274D) else white, enabled = ready, click = controller::toggleMute)
                     CallControl(if (call.deafened) R.drawable.p_bell_slash else R.drawable.p_speaker_high,
-                        if (call.deafened) tr("Undeafen", "Вкл. звук") else tr("Deafen", "Без звука"),
+                        if (call.deafened) tr("Listen", "Вкл. звук") else tr("Silence", "Без звука"),
                         if (call.deafened) white else banner, if (call.deafened) Color(0xFF97274D) else white, enabled = ready, click = controller::toggleDeafen)
                     CallControl(if (call.camera) R.drawable.p_video_camera else R.drawable.p_video_camera_slash,
-                        tr("Camera", "Камера"), if (call.camera) lavender else banner, if (call.camera) stage else white, enabled = ready) {
+                        if (call.camera) tr("Stop video", "Выкл. видео") else tr("Camera", "Камера"), if (call.camera) lavender else banner, if (call.camera) stage else white, enabled = ready) {
                         if (call.camera || ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
                             controller.toggleCamera()
                         else cameraPermissions.launch(Manifest.permission.CAMERA)
                     }
-                    CallControl(R.drawable.p_speaker_high, tr("Audio", "Звук"),
+                    CallControl(R.drawable.p_gear, tr("Audio", "Звук"),
                         if (routes.selected is AudioDevice.Speakerphone) lavender else banner,
                         if (routes.selected is AudioDevice.Speakerphone) stage else white, enabled = ready) {
                         if (Build.VERSION.SDK_INT >= 31 &&
@@ -248,7 +262,7 @@ fun InCallBar(call: ActiveCall, controller: CallController) {
             }
             GlyphButton(if (call.muted) R.drawable.p_microphone_slash else R.drawable.p_microphone,
                 if (call.muted) tr("Unmute", "Включить микрофон") else tr("Mute", "Выключить микрофон"),
-                call.connection != CallConnection.Connecting, controller::toggleMute)
+                call.connection == CallConnection.Connected, controller::toggleMute)
             GlyphButton(R.drawable.p_phone_disconnect, tr("Hang up", "Завершить звонок")) {
                 if (controller.mayEndForEveryone()) endMenu = true else controller.hangUp()
             }
@@ -276,9 +290,9 @@ private fun CallStatus(call: ActiveCall) {
 }
 
 @Composable
-private fun CallControl(icon: Int, label: String, fill: Color, ink: Color, size: Dp = 56.dp, enabled: Boolean = true, click: () -> Unit) {
-    Column(Modifier.widthIn(max = 70.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        FilledIconButton(click, Modifier.size(size), enabled = enabled, shape = CircleShape,
+private fun RowScope.CallControl(icon: Int, label: String, fill: Color, ink: Color, size: Dp = 56.dp, enabled: Boolean = true, click: () -> Unit) {
+    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        FilledIconButton(click, Modifier.sizeIn(maxWidth = size, maxHeight = size).aspectRatio(1f), enabled = enabled, shape = CircleShape,
             colors = IconButtonDefaults.filledIconButtonColors(containerColor = fill, contentColor = ink,
                 disabledContainerColor = banner, disabledContentColor = secondary.copy(alpha = .5f))) {
             Glyph(icon, label)

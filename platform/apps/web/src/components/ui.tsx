@@ -42,7 +42,7 @@ export function Avatar({ user, name, url, color, size = 40, presence }: {
   }
   return (
     <span className="avatar" data-avatar-tone={color && !user ? undefined : tone} style={style} aria-label={label}>
-      {image ? <img src={image} alt="" /> : label.trim().slice(0, 2).toUpperCase()}
+      {image ? <img src={image} alt="" /> : label.trim().split(/\s+/u, 2).map((word) => Array.from(word)[0]).join("").toUpperCase() || "?"}
       {presence && presence !== "offline" && <i className={`presence presence-${presence}`} aria-label={t(presence)} />}
     </span>
   );
@@ -63,7 +63,7 @@ export function ConnectionNotice({ online, socketConnected }: { online: boolean;
     return (
       <div className="connection-notice is-offline" role="status">
         <CloudOff aria-hidden="true" />
-        <span>{t("You’re offline. New messages can’t be sent yet.")}</span>
+        <span>{t("Offline. Text messages will send when you reconnect.")}</span>
       </div>
     );
   }

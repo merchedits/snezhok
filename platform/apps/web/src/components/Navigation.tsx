@@ -266,14 +266,14 @@ function ServerSidebar({ serverId }: { serverId: Id }) {
   );
 }
 
-function CompactCallBar() {
+export function CompactCallBar() {
   const t = useT();
   const call = useCall();
   if (!call.roomId || call.surfaceOpen) return null;
   return (
     <div className="compact-call-bar">
       <button className="call-identity" aria-label={t("Return to call")} onClick={() => call.setSurfaceOpen(true)}><strong>{call.title}</strong><small>{call.status === "connected" && call.connectedAt !== null ? <CallDuration connectedAt={call.connectedAt} /> : t(call.status)}</small></button>
-      <IconButton label={call.muted ? t("Unmute") : t("Mute")} active={call.muted} onClick={() => void call.toggleMute()}>{call.muted ? <MicOff /> : <Mic />}</IconButton>
+      <IconButton disabled={call.status !== "connected"} label={call.muted ? t("Unmute") : t("Mute")} active={call.muted} onClick={() => void call.toggleMute()}>{call.muted ? <MicOff /> : <Mic />}</IconButton>
       <IconButton label={t("Disconnect")} className="danger-icon" onClick={() => { void call.leave(); }}><PhoneOff /></IconButton>
     </div>
   );

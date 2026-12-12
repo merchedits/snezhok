@@ -76,9 +76,10 @@ export interface AppContextValue {
   setPinsOpen: (open: boolean) => void;
   setReplyingTo: (message: Message | null) => void;
   setEditing: (message: Message | null) => void;
+  retryHistory: () => Promise<void>;
   loadOlder: () => Promise<void>;
   findMessage: (messageId: Id, active: () => boolean) => Promise<number>;
-  sendMessage: (input: { text: string; kind: MessageKind; attachments: Attachment[] }) => Promise<void>;
+  sendMessage: (input: { text: string; kind: MessageKind; attachments: Attachment[] }, queued?: () => void) => Promise<void>;
   editLatestMessage: () => boolean;
   sendSticker: (sticker: import("../lib/stickers.js").Sticker) => Promise<void>;
   retryMessage: (message: Message) => Promise<void>;
@@ -160,7 +161,7 @@ export function AppProvider({ children }: PropsWithChildren) {
 
   const invalidateSession = useCallback(() => {
     store.setState({
-      verified: false, typingByStream: {}, readByStream: {}, loadingByStream: {}, attachmentUpdates: {}, deletedByStream: {}, pinsRevision: {}, hiddenMessages: {}, pendingPreferences: {}, friendsTab: "all",
+      verified: false, typingByStream: {}, readByStream: {}, historyFailed: {}, loadingByStream: {}, attachmentUpdates: {}, deletedByStream: {}, pinsRevision: {}, hiddenMessages: {}, pendingPreferences: {}, friendsTab: "all",
       editing: null, replyingTo: null, searchOpen: false, pinsOpen: false, infoOpen: false, settingsOpen: false, settingsSection: null, drawerOpen: false, toast: null,
     });
     eventCursorRef.current = 0;
@@ -226,7 +227,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     const changed = await claimOfflineOwner(payload.me.id);
     if (changed || (previous && previous !== payload.me.id)) {
       eventCursorRef.current = 0;
-      store.setState({ readByStream: {}, attachmentUpdates: {}, typingByStream: {}, loadingByStream: {} });
+      store.setState({ readByStream: {}, attachmentUpdates: {}, typingByStream: {}, historyFailed: {}, loadingByStream: {} });
       clearCachedSession({ preserveOwner: true });
       setMessagesByStream({});
       setCursors({});
@@ -558,6 +559,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     setPinsOpen,
     setReplyingTo,
     setEditing,
+    retryHistory: async () => { const target = store.getState().selection; if (target) await loadMessages(target); },
     loadOlder,
     findMessage,
     sendMessage,
@@ -579,7 +581,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     clearAuthError,
     clearOfflineCache,
   }), [
-    announce, authenticate, clearAuthError, deleteMessage, dismissToast, editMessage, findMessage, loadOlder, logout, pauseToast, reactToMessage,
+    announce, authenticate, clearAuthError, deleteMessage, dismissToast, editMessage, findMessage, loadMessages, loadOlder, logout, pauseToast, reactToMessage,
     refreshBootstrap, resumeToast, retryMessage, selectStream, sendMessage, togglePin, updateProfile, updateSettings,
     replaceFriend, removeFriendEntry, clearOfflineCache, sendSticker, editLatestMessage, updateConversationPreferences, store,
   ]);
@@ -588,7 +590,7 @@ export function AppProvider({ children }: PropsWithChildren) {
 }
 
 function project(state: AppState): ProjectedState {
-  const { messagesByStream, cursors, readByStream, deletedByStream, attachmentUpdates, loadingByStream, typingByStream, hiddenMessages, pinsRevision, pendingPreferences, ...shell } = state;
+  const { messagesByStream, cursors, readByStream, deletedByStream, attachmentUpdates, loadingByStream, historyFailed, typingByStream, hiddenMessages, pinsRevision, pendingPreferences, ...shell } = state;
   const key = state.selection ? selectionKey(state.selection) : "";
   return {
     ...shell,

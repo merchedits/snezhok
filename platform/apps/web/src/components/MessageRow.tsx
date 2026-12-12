@@ -25,6 +25,7 @@ export const MessageRow = memo(function MessageRow({ message, serverMode, conver
   const app = useMessageActions();
   const mine = useAppState((state) => message.sender.id === state.bootstrap?.me.id);
   const language = useLanguage();
+  const queued = useAppState((state) => Boolean(message.pending && !state.online));
   const read = useAppState((state) => mine && hasRead(state, message));
   const deleted = Boolean(message.deletedAt);
   const sticker = matchSticker(message);
@@ -45,7 +46,7 @@ export const MessageRow = memo(function MessageRow({ message, serverMode, conver
   const meta = <span className={`message-meta ${overlay && !serverMode ? "is-overlay" : ""} ${video && !serverMode ? "over-video" : ""}`}>
     {message.editedAt && <span className="message-edited">{t("edited")}</span>}
     <time>{formatTime(message.createdAt, language)}</time>
-    {message.pending && <span className="delivery-pending" aria-label={t("Sending")}><Clock3 aria-hidden="true" /></span>}
+    {message.pending && <span className="delivery-pending" aria-label={t(queued ? "Waiting for connection" : "Sending")} title={t(queued ? "Waiting for connection" : "Sending")}><Clock3 aria-hidden="true" /></span>}
     {!message.pending && !message.failed && mine && <span className="delivery-sent">
       {read ? <CheckCheck aria-label={t("Read")} /> : <Check aria-label={t("Sent")} />}
     </span>}
@@ -79,10 +80,18 @@ export const MessageRow = memo(function MessageRow({ message, serverMode, conver
     app.setReplyingTo(message);
   };
 
+  const placeActions = (event: React.SyntheticEvent<HTMLElement>) => {
+    const row = event.currentTarget;
+    const viewport = row.closest(".message-list")?.getBoundingClientRect();
+    if (!viewport) return;
+    const bounds = row.getBoundingClientRect();
+    row.classList.toggle("actions-below", bounds.top - viewport.top < 40 && viewport.bottom - bounds.bottom >= 40);
+  };
   return (
-    <article tabIndex={committed ? 0 : undefined} className={`${serverMode ? "channel-message" : "bubble-row"} ${mine ? "is-mine" : ""} ${grouped ? "is-grouped" : ""} ${groupContinues ? "group-continues" : ""} ${selected ? "is-selected" : ""} ${message.failed ? "is-failed" : ""}`} onContextMenu={(event) => {
+    <article onMouseEnter={placeActions} onFocus={placeActions} tabIndex={committed ? 0 : undefined} className={`${serverMode ? "channel-message" : "bubble-row"} ${mine ? "is-mine" : ""} ${grouped ? "is-grouped" : ""} ${groupContinues ? "group-continues" : ""} ${selected ? "is-selected" : ""} ${message.failed ? "is-failed" : ""}`} onContextMenu={(event) => {
       if (!committed || (event.target as Element).closest("a, audio, video, input, textarea")) return;
       event.preventDefault();
+      placeActions(event);
       onSelected(message.id);
     }}>
       {serverMode ? <>
@@ -122,7 +131,7 @@ function MessageActions({ message, canEdit, canDeleteForEveryone, visible, onClo
   const togglePopover = (next: "reactions" | "delete") => {
     if (popover === next) { setPopover(null); return; }
     const rect = anchor.current?.getBoundingClientRect();
-    setOpensUp(Boolean(rect && rect.bottom + 156 > window.innerHeight));
+    setOpensUp(Boolean(rect && rect.bottom + 120 > (anchor.current?.closest(".message-list")?.getBoundingClientRect().bottom ?? window.innerHeight)));
     setPopover(next);
   };
   useDismissPopover(anchor, Boolean(visible || popover) && !forwardOpen && !confirmDelete, close);
