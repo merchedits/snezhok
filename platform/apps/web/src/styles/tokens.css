@@ -33,35 +33,35 @@
 
 :root {
   color-scheme: light;
+  --page: light-dark(#F5F3F9, #141019);
   --canvas-bg: light-dark(#F1EDF8, #171220);
-  --page: light-dark(#F5F3F9, #141414);
-  --paper: light-dark(#FAF9FC, #171717);
+  --paper: light-dark(#FAF9FC, #1D1726);
+  --surface-subtle: light-dark(#F4F4F5, #241C2E);
   --surface: light-dark(#FFFFFF, #2A2136);
-  --surface-elevated: light-dark(#FFFFFF, #2B2B2B);
-  --surface-subtle: light-dark(#F4F4F5, #2C2C2C);
+  --surface-elevated: light-dark(#FFFFFF, #352A42);
   --ink: light-dark(#251D30, #F8F2FC);
   --muted: light-dark(#675A73, #C4B6CF);
-  --line: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.08));
+  --line: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.09));
   --field-border: light-dark(rgba(0, 0, 0, 0.34), rgba(255, 255, 255, 0.35));
-  --hover: light-dark(rgba(0, 0, 0, 0.045), rgba(255, 255, 255, 0.06));
+  --hover: light-dark(rgba(0, 0, 0, 0.045), rgba(255, 255, 255, 0.065));
   --selected: #6C50CB;
   --selected-chat: light-dark(#EDE6FF, #423056);
   --action: light-dark(#623AA3, #D7B9FF);
-  --action-hover: light-dark(#5234B4, #C4B7FF);
-  --action-soft: light-dark(rgba(123, 97, 255, 0.12), rgba(135, 116, 225, 0.16));
+  --action-hover: light-dark(#5234B4, #E3CEFF);
+  --action-soft: light-dark(rgba(123, 97, 255, 0.12), rgba(215, 185, 255, 0.14));
   --action-fill: #6C50CB;
   --action-fill-hover: #5C40B4;
   --on-action: #FFFFFF;
   --incoming: var(--surface);
   --outgoing: light-dark(#E7DCFF, #513980);
   --outgoing-ink: light-dark(#251D30, #F8F2FC);
-  --outgoing-meta: light-dark(#54456E, rgba(255, 255, 255, 0.86));
-  --outgoing-check: light-dark(#5B40BC, rgba(255, 255, 255, 0.9));
+  --outgoing-meta: light-dark(#54456E, rgba(248, 242, 252, 0.84));
+  --outgoing-check: light-dark(#5B40BC, rgba(248, 242, 252, 0.92));
   --outgoing-quote: light-dark(rgba(123, 97, 255, 0.12), rgba(255, 255, 255, 0.14));
   --outgoing-quote-ink: light-dark(#5234B4, #FFFFFF);
   --hero: light-dark(#E9DFFF, #30264D);
   --wallpaper-ink: light-dark(rgba(118, 106, 200, 0.12), rgba(162, 137, 212, 0.14));
-  --date-pill-bg: light-dark(rgba(30, 26, 42, 0.65), rgba(0, 0, 0, 0.65));
+  --date-pill-bg: light-dark(rgba(30, 26, 42, 0.65), rgba(20, 16, 25, 0.78));
   --online-ink: light-dark(#187849, #4AD991);
   --online-fill: light-dark(rgba(31, 157, 99, 0.12), rgba(74, 217, 145, 0.14));
   --warning-ink: light-dark(#674510, #FFD166);
@@ -70,12 +70,12 @@
   --danger-fill: light-dark(#FDE5EB, #462727);
   --danger-solid: light-dark(#B1283C, #C93632);
   --on-danger: #FFFFFF;
-  --shade: light-dark(rgba(25, 19, 38, 0.42), rgba(0, 0, 0, 0.72));
-  --glass-surface: light-dark(rgba(255, 255, 255, 0.88), rgba(33, 33, 33, 0.88));
-  --glass-border: light-dark(rgba(0, 0, 0, 0.07), rgba(255, 255, 255, 0.09));
-  --float-shadow: 0 12px 40px rgba(0, 0, 0, 0.24);
-  --panel-shadow: 0 2px 14px rgba(0, 0, 0, 0.16);
-  --pill-shadow: light-dark(0 4px 20px rgba(0, 0, 0, 0.09), 0 6px 26px rgba(0, 0, 0, 0.34));
+  --shade: light-dark(rgba(25, 19, 38, 0.42), rgba(8, 5, 14, 0.72));
+  --glass-surface: light-dark(rgba(255, 255, 255, 0.92), rgba(42, 33, 54, 0.92));
+  --glass-border: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.10));
+  --float-shadow: 0 12px 40px rgba(0, 0, 0, 0.28);
+  --panel-shadow: 0 2px 14px rgba(0, 0, 0, 0.18);
+  --pill-shadow: light-dark(0 4px 20px rgba(0, 0, 0, 0.09), 0 6px 26px rgba(0, 0, 0, 0.36));
   --avatar-peach: #F9DBCD;
   --avatar-mint: #DFF4E8;
   --avatar-blue: #DFECFA;
@@ -118,8 +118,57 @@
 :root[data-theme="dark"] { color-scheme: dark; }
 :root[data-theme="system"] { color-scheme: light dark; }
 
+/* Fallback color tokens for Safari <17.5 / older browsers lacking CSS light-dark(). */
+@supports not (color: light-dark(white, black)) {
+  :root {
+    --page: #F5F3F9; --canvas-bg: #F1EDF8; --paper: #FAF9FC;
+    --surface-subtle: #F4F4F5; --surface: #FFFFFF; --surface-elevated: #FFFFFF;
+    --ink: #251D30; --muted: #675A73; --line: rgba(0, 0, 0, 0.08);
+    --field-border: rgba(0, 0, 0, 0.34); --hover: rgba(0, 0, 0, 0.045);
+    --selected-chat: #EDE6FF; --action: #623AA3; --action-hover: #5234B4;
+    --action-soft: rgba(123, 97, 255, 0.12);
+    --outgoing: #E7DCFF; --outgoing-ink: #251D30;
+    --outgoing-meta: #54456E; --outgoing-check: #5B40BC;
+    --hero: #E9DFFF; --wallpaper-ink: rgba(118, 106, 200, 0.12);
+    --date-pill-bg: rgba(30, 26, 42, 0.65);
+    --glass-surface: rgba(255, 255, 255, 0.92);
+    --glass-border: rgba(0, 0, 0, 0.08); --shade: rgba(25, 19, 38, 0.42);
+  }
+  :root[data-theme="dark"] {
+    --page: #141019; --canvas-bg: #171220; --paper: #1D1726;
+    --surface-subtle: #241C2E; --surface: #2A2136; --surface-elevated: #352A42;
+    --ink: #F8F2FC; --muted: #C4B6CF; --line: rgba(255, 255, 255, 0.09);
+    --field-border: rgba(255, 255, 255, 0.35); --hover: rgba(255, 255, 255, 0.065);
+    --selected-chat: #423056; --action: #D7B9FF; --action-hover: #E3CEFF;
+    --action-soft: rgba(215, 185, 255, 0.14);
+    --outgoing: #513980; --outgoing-ink: #F8F2FC;
+    --outgoing-meta: rgba(248, 242, 252, 0.84); --outgoing-check: rgba(248, 242, 252, 0.92);
+    --hero: #30264D; --wallpaper-ink: rgba(162, 137, 212, 0.14);
+    --date-pill-bg: rgba(20, 16, 25, 0.78);
+    --glass-surface: rgba(42, 33, 54, 0.92);
+    --glass-border: rgba(255, 255, 255, 0.10); --shade: rgba(8, 5, 14, 0.72);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root[data-theme="system"] {
+      --page: #141019; --canvas-bg: #171220; --paper: #1D1726;
+      --surface-subtle: #241C2E; --surface: #2A2136; --surface-elevated: #352A42;
+      --ink: #F8F2FC; --muted: #C4B6CF; --line: rgba(255, 255, 255, 0.09);
+      --field-border: rgba(255, 255, 255, 0.35); --hover: rgba(255, 255, 255, 0.065);
+      --selected-chat: #423056; --action: #D7B9FF; --action-hover: #E3CEFF;
+      --action-soft: rgba(215, 185, 255, 0.14);
+      --outgoing: #513980; --outgoing-ink: #F8F2FC;
+      --outgoing-meta: rgba(248, 242, 252, 0.84); --outgoing-check: rgba(248, 242, 252, 0.92);
+      --hero: #30264D; --wallpaper-ink: rgba(162, 137, 212, 0.14);
+      --date-pill-bg: rgba(20, 16, 25, 0.78);
+      --glass-surface: rgba(42, 33, 54, 0.92);
+      --glass-border: rgba(255, 255, 255, 0.10); --shade: rgba(8, 5, 14, 0.72);
+    }
+  }
+}
+
+/* High-contrast overrides live last so fallback rules never clobber them. */
 :root[data-contrast="high"] {
-  --line: light-dark(#675A73, #AAA3B5);
+  --line: #675A73;
   --field-border: var(--ink);
   --glass-surface: var(--surface);
   --glass-border: var(--field-border);
@@ -127,29 +176,18 @@
   --outgoing-meta: var(--outgoing-ink);
 }
 
-/* Fallback color tokens for Safari <17.5 / older browsers lacking CSS light-dark(). */
-@supports not (color: light-dark(white, black)) {
-  :root {
-    --selected-chat: var(--action-soft);
-    --canvas-bg: #EAE6F3; --page: #F5F3F9; --paper: #FAF9FC;
-    --surface: #FFFFFF; --surface-elevated: #FFFFFF; --surface-subtle: #F4F4F5;
-    --ink: #111111; --muted: #63696E; --line: rgba(0, 0, 0, 0.08);
-    --field-border: rgba(0, 0, 0, 0.34); --hover: rgba(0, 0, 0, 0.045);
-    --action: #6549C9; --action-hover: #5234B4; --action-soft: rgba(123, 97, 255, 0.12);
-    --outgoing: linear-gradient(140deg, #EFE8FF, #EFE8FF);
-    --outgoing-ink: #111111; --outgoing-meta: #54456E; --outgoing-check: #5B40BC;
-    --hero: #E9DFFF; --glass-surface: rgba(255, 255, 255, 0.88);
-    --glass-border: rgba(0, 0, 0, 0.07); --shade: rgba(25, 19, 38, 0.42);
+:root[data-theme="dark"][data-contrast="high"] {
+  --line: #AAA3B5;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"][data-contrast="high"] {
+    --line: #AAA3B5;
   }
-  :root[data-theme="dark"] {
-    --canvas-bg: #0E0E0E; --page: #141414; --paper: #171717;
-    --surface: #212121; --surface-elevated: #2B2B2B; --surface-subtle: #2C2C2C;
-    --ink: #FFFFFF; --muted: #AAAAAA; --line: rgba(255, 255, 255, 0.08);
-    --field-border: rgba(255, 255, 255, 0.35); --hover: rgba(255, 255, 255, 0.06);
-    --action: #AA97FF; --action-hover: #C4B7FF; --action-soft: rgba(135, 116, 225, 0.16);
-    --outgoing: linear-gradient(140deg, #6A4FBF, #5A439F);
-    --outgoing-ink: #FFFFFF; --outgoing-meta: rgba(255, 255, 255, 0.86); --outgoing-check: rgba(255, 255, 255, 0.9);
-    --hero: #30264D; --glass-surface: rgba(33, 33, 33, 0.88);
-    --glass-border: rgba(255, 255, 255, 0.09); --shade: rgba(0, 0, 0, 0.72);
+}
+
+@supports (color: light-dark(white, black)) {
+  :root[data-contrast="high"] {
+    --line: light-dark(#675A73, #AAA3B5);
   }
 }

@@ -228,7 +228,7 @@ fun ChatScreen(
     val peer = conversation?.takeIf { it.kind == "direct" }?.participants?.firstOrNull { it.id != self }
     val typing = peersTyping.any { it != self }
     val subtitle = chatSubtitle(conversation, peer, typing, sync)
-    val beginCall = rememberCallPermission(graph.calls) { video ->
+    val beginCall = rememberCallPermission(graph.calls, targetStreamId = { stream }) { video ->
         playback.stop()
         graph.calls.start(CallRequest(stream), title, video)
     }

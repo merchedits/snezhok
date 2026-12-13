@@ -190,7 +190,7 @@ fun CallScreen(controller: CallController, call: ActiveCall) {
                     CallControl(if (call.muted) R.drawable.p_microphone_slash else R.drawable.p_microphone,
                         if (call.muted) tr("Unmute", "Вкл. микрофон") else tr("Mute", "Микрофон"),
                         if (call.muted) white else banner, if (call.muted) Color(0xFF97274D) else white, enabled = ready, click = controller::toggleMute)
-                    CallControl(if (call.deafened) R.drawable.p_bell_slash else R.drawable.p_speaker_high,
+                    CallControl(R.drawable.p_speaker_slash,
                         if (call.deafened) tr("Listen", "Вкл. звук") else tr("Silence", "Без звука"),
                         if (call.deafened) white else banner, if (call.deafened) Color(0xFF97274D) else white, enabled = ready, click = controller::toggleDeafen)
                     CallControl(if (call.camera) R.drawable.p_video_camera else R.drawable.p_video_camera_slash,
@@ -199,9 +199,17 @@ fun CallScreen(controller: CallController, call: ActiveCall) {
                             controller.toggleCamera()
                         else cameraPermissions.launch(Manifest.permission.CAMERA)
                     }
-                    CallControl(R.drawable.p_gear, tr("Audio", "Звук"),
+                    val audioRouteLabel = when (val selected = routes.selected) {
+                        is AudioDevice.BluetoothHeadset -> selected.name
+                        is AudioDevice.WiredHeadset -> tr("Wired headset", "Проводная гарнитура")
+                        is AudioDevice.Earpiece -> tr("Earpiece", "Динамик телефона")
+                        is AudioDevice.Speakerphone -> tr("Speaker", "Громкая связь")
+                        null -> null
+                    }
+                    CallControl(R.drawable.p_speaker_high, tr("Audio", "Звук"),
                         if (routes.selected is AudioDevice.Speakerphone) lavender else banner,
-                        if (routes.selected is AudioDevice.Speakerphone) stage else white, enabled = ready) {
+                        if (routes.selected is AudioDevice.Speakerphone) stage else white, enabled = ready,
+                        contentDescription = audioRouteLabel?.let { tr("Audio output: $it", "Вывод звука: $it") } ?: tr("Audio output", "Вывод звука")) {
                         if (Build.VERSION.SDK_INT >= 31 &&
                             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED)
                             bluetooth.launch(Manifest.permission.BLUETOOTH_CONNECT)
@@ -290,12 +298,12 @@ private fun CallStatus(call: ActiveCall) {
 }
 
 @Composable
-private fun RowScope.CallControl(icon: Int, label: String, fill: Color, ink: Color, size: Dp = 56.dp, enabled: Boolean = true, click: () -> Unit) {
+private fun RowScope.CallControl(icon: Int, label: String, fill: Color, ink: Color, size: Dp = 56.dp, enabled: Boolean = true, contentDescription: String = label, click: () -> Unit) {
     Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
         FilledIconButton(click, Modifier.sizeIn(maxWidth = size, maxHeight = size).aspectRatio(1f), enabled = enabled, shape = CircleShape,
             colors = IconButtonDefaults.filledIconButtonColors(containerColor = fill, contentColor = ink,
                 disabledContainerColor = banner, disabledContentColor = secondary.copy(alpha = .5f))) {
-            Glyph(icon, label)
+            Glyph(icon, contentDescription)
         }
         Text(label, style = MaterialTheme.typography.labelSmall, color = if (enabled) white else secondary,
             textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)

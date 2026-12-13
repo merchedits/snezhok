@@ -46,7 +46,7 @@ function clampSidebarWidth(value: number): number {
   return Math.round(Math.max(SIDEBAR_MIN, Math.min(Math.min(SIDEBAR_MAX, viewportMax), value)));
 }
 
-export function Navigation({ onMessage }: { onMessage?: ((message: Message) => void) | undefined } = {}) {
+export function Navigation({ onMessage, showCallBar = true }: { onMessage?: ((message: Message) => void) | undefined; showCallBar?: boolean } = {}) {
   const t = useT();
   const app = useApp("bootstrap", "selection", "selectStream", "drawerOpen", "view");
   const data = app.bootstrap;
@@ -184,7 +184,7 @@ export function Navigation({ onMessage }: { onMessage?: ((message: Message) => v
         <button className="server-button add-server" aria-label={t("Add server")} title={t("Add server")} onClick={() => setCreateServerOpen(true)}><Plus /></button>
       </nav> : null}
 
-      {productCapabilities.servers && serverId ? <ServerSidebar serverId={serverId} /> : <HomeSidebar drawerOpen={inboxOpen} onMessage={onMessage}><CompactCallBar /></HomeSidebar>}
+      {productCapabilities.servers && serverId ? <ServerSidebar serverId={serverId} showCallBar={showCallBar} /> : <HomeSidebar drawerOpen={inboxOpen} onMessage={onMessage}>{showCallBar ? <CompactCallBar /> : null}</HomeSidebar>}
       <div
         ref={handleRef}
         className={`sidebar-resize-handle ${resizing ? "is-dragging" : ""}`}
@@ -207,7 +207,7 @@ export function Navigation({ onMessage }: { onMessage?: ((message: Message) => v
   );
 }
 
-function ServerSidebar({ serverId }: { serverId: Id }) {
+function ServerSidebar({ serverId, showCallBar = true }: { serverId: Id; showCallBar?: boolean }) {
   const t = useT();
   const app = useApp();
   const data = app.bootstrap!;
@@ -259,7 +259,7 @@ function ServerSidebar({ serverId }: { serverId: Id }) {
           );
         })}
       </div>
-      <CompactCallBar />
+      {showCallBar ? <CompactCallBar /> : null}
       <AccountFooter />
       {createChannelOpen && <CreateChannelDialog serverId={serverId} onClose={() => setCreateChannelOpen(false)} />}
     </aside>

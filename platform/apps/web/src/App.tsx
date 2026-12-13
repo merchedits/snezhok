@@ -64,6 +64,16 @@ export function App() {
   const theme = settings?.theme ?? guestTheme;
   const language = settings?.language ?? guestLanguage;
   const inboxOpen = app.drawerOpen || (!app.selection && app.view === "stream");
+  const [narrow, setNarrow] = useState(() => Boolean(window.matchMedia?.("(max-width: 679px)").matches));
+  useEffect(() => {
+    const media = window.matchMedia?.("(max-width: 679px)");
+    if (!media) return;
+    const sync = (event: MediaQueryListEvent) => setNarrow(event.matches);
+    setNarrow(media.matches);
+    media.addEventListener?.("change", sync);
+    return () => media.removeEventListener?.("change", sync);
+  }, []);
+  const showMobileCallBar = narrow && !inboxOpen && Boolean(call.roomId) && !call.surfaceOpen;
 
   useEffect(() => {
     const root = document.documentElement;
@@ -78,7 +88,7 @@ export function App() {
     const media = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
     const syncThemeColor = () => {
       const dark = theme === "dark" || (theme === "system" && Boolean(media?.matches));
-      document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#0E0E0E" : "#FFFFFF");
+      document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#171220" : "#FAF9FC");
     };
     syncThemeColor();
     media?.addEventListener?.("change", syncThemeColor);
@@ -114,9 +124,9 @@ export function App() {
     <>
       <DesktopTitlebar online={app.online} socketConnected={app.socketConnected} signedIn />
       <div className={`app-shell ${productCapabilities.servers ? "has-server-rail" : ""} ${inboxOpen ? "is-inbox" : ""}`}>
-        <Navigation onMessage={openMessage} />
+        <Navigation onMessage={openMessage} showCallBar={!showMobileCallBar} />
         <main className="main-pane">
-          {!inboxOpen && call.roomId && !call.surfaceOpen && <div className="mobile-call"><CompactCallBar /></div>}
+          {showMobileCallBar && <div className="mobile-call"><CompactCallBar /></div>}
           {app.view === "friends" ? <FriendsView /> : app.selection ? <ChatView searchJump={messageJump} /> : <section className="chat-view">
           <header className="content-header mobile-only">
             <IconButton label={t("Back to chats")} onClick={() => app.setDrawerOpen(true)}><ArrowLeft /></IconButton>

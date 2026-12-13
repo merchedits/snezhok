@@ -1,8 +1,14 @@
-import { FileText, Image, X } from "lucide-react";
+import { Check, FileText, Image, RefreshCw, X } from "lucide-react";
 import type { Attachment, UploadQuality } from "@snezhok/contracts";
 import { useT } from "../lib/i18n.js";
 import { formatBytes } from "../lib/media.js";
 import { IconButton } from "./ui.js";
+
+export interface CompletedUpload {
+  attachment: Attachment;
+  quality: UploadQuality;
+  stripLocation: boolean;
+}
 
 export interface AttachmentDraft {
   id: string;
@@ -11,8 +17,9 @@ export interface AttachmentDraft {
   preview: string | null;
   quality: UploadQuality;
   progress: number;
-  status: "ready" | "processing" | "uploading" | "failed";
+  status: "ready" | "processing" | "uploading" | "uploaded" | "failed";
   error: string | null;
+  uploaded: CompletedUpload | null;
 }
 
 export function ComposerAttachments({
@@ -21,6 +28,7 @@ export function ComposerAttachments({
   onQualityChange,
   busy,
   cancel,
+  onRetry,
   onRemove,
 }: {
   drafts: AttachmentDraft[];
@@ -28,6 +36,7 @@ export function ComposerAttachments({
   onQualityChange: (next: UploadQuality) => void;
   busy: boolean;
   cancel: () => void;
+  onRetry: (id: string) => void;
   onRemove: (id: string) => void;
 }) {
   const t = useT();
@@ -59,11 +68,19 @@ export function ComposerAttachments({
             </div>
             <span>
               <strong>{draft.file.name}</strong>
-              <small>{formatBytes(draft.file.size)} · {t(draft.quality)}</small>
-              {draft.status !== "ready" && <progress max={100} value={draft.progress} />}
+              <small>
+                {formatBytes(draft.file.size)} · {t(draft.quality)}
+                {draft.status === "uploaded" && <span className="draft-uploaded"><Check size={13} aria-hidden="true" />{t("Uploaded")}</span>}
+              </small>
+              {(draft.status === "processing" || draft.status === "uploading") && <progress max={100} value={draft.progress} />}
               {draft.error && <small className="error-text">{draft.error}</small>}
             </span>
-            <IconButton disabled={busy} label={t("Remove attachment")} onClick={() => onRemove(draft.id)}><X /></IconButton>
+            <div className="draft-actions">
+              {draft.status === "failed" && (
+                <IconButton disabled={busy} label={t("Retry")} onClick={() => onRetry(draft.id)}><RefreshCw /></IconButton>
+              )}
+              <IconButton disabled={busy} label={t("Remove attachment")} onClick={() => onRemove(draft.id)}><X /></IconButton>
+            </div>
           </div>
         ))}
       </div>

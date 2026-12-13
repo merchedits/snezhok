@@ -373,6 +373,11 @@ class CallController(
     }
 
     fun minimize(value: Boolean) = update { it.copy(minimized = value) }
+    fun returnToCallIfActive(streamId: String): Boolean {
+        if (ui.value.active == null || activeRequest?.streamId != streamId) return false
+        minimize(false)
+        return true
+    }
     fun dismissError() { ui.update { it.copy(error = null) } }
     fun error(kind: CallError) { ui.update { it.copy(error = kind) } }
     fun foregroundResult(started: Boolean) { serviceReady?.complete(started) }

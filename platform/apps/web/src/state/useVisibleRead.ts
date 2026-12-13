@@ -3,12 +3,18 @@ import type { Message } from "@snezhok/contracts";
 import { api } from "../lib/api.js";
 import { useApp } from "./AppContext.js";
 
-// A loaded history may be behind a drawer, a call, or a search result.
+// A loaded history may be behind a drawer, a call, a search result, or an active jump.
 export function useVisibleRead(messages: Message[], atLatest: boolean) {
   const { verified, online, selection, drawerOpen, settingsOpen, searchOpen, infoOpen, pinsOpen, socketConnected } =
     useApp("verified", "online", "selection", "drawerOpen", "settingsOpen", "searchOpen", "infoOpen", "pinsOpen", "socketConnected");
   const requested = useRef(0);
+  const streamKey = selection ? `${selection.kind}:${selection.id}` : "";
   const last = messages.findLast((row) => !row.pending && !row.failed && !row.deletedAt);
+
+  useEffect(() => {
+    requested.current = 0;
+  }, [streamKey]);
+
   useEffect(() => {
     if (!verified || !online || !selection || !atLatest || settingsOpen || searchOpen ||
         !last || last.streamId !== selection.id || last.streamKind !== selection.kind) return;

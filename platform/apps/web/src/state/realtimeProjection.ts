@@ -1,7 +1,7 @@
 import type { AttachmentLifecycleUpdate, BootstrapPayload, DurableEventEnvelope, Id, Message, ServerToClientEvents, UserSummary } from "@snezhok/contracts";
 import { cacheMessages, loadCachedMessages, removeOutbox } from "../lib/offlineStore.js";
 import type { AppSocket } from "../lib/realtime.js";
-import { cacheBootstrap, initialSelection, mergeMessage, mergeMessages, toPreview } from "./appContextDomain.js";
+import { cacheBootstrap, contiguousMessagesForCache, initialSelection, mergeMessage, mergeMessages, toPreview } from "./appContextDomain.js";
 import { updateRead, type AppState, type AppStore } from "./store.js";
 
 type Typing = Parameters<ServerToClientEvents["typing:updated"]>[0];
@@ -89,14 +89,14 @@ export function connectProjection(socket: AppSocket, store: AppStore, cursor: { 
       const next = update(loaded);
       if (next === loaded) return;
       store.setState(({ messagesByStream }) => ({ messagesByStream: { ...messagesByStream, [key]: next } }));
-      void cacheMessages(key, next);
+      void cacheMessages(key, contiguousMessagesForCache(next, store.getState().loadedRangesByStream[key]));
     } else {
       void loadCachedMessages(key).then((cached) => {
         if (!usable()) return;
         const next = update(store.getState().messagesByStream[key] ?? cached);
         if (next === cached) return;
         store.setState(({ messagesByStream }) => ({ messagesByStream: { ...messagesByStream, [key]: next } }));
-        void cacheMessages(key, next);
+        void cacheMessages(key, contiguousMessagesForCache(next, store.getState().loadedRangesByStream[key]));
       });
     }
   };
@@ -140,14 +140,14 @@ export function connectProjection(socket: AppSocket, store: AppStore, cursor: { 
           store.setState(({ pinsRevision }) => ({ pinsRevision: { ...pinsRevision, [message.streamId]: (pinsRevision[message.streamId] ?? 0) + 1 } }));
         }
         const rows = store.getState().messagesByStream[key]!;
-        if (state.messagesByStream[key]) void cacheMessages(key, rows);
+        if (state.messagesByStream[key]) void cacheMessages(key, contiguousMessagesForCache(rows, store.getState().loadedRangesByStream[key]));
         else void loadCachedMessages(key).then((cached) => {
           if (!usable()) return;
           const current = store.getState();
           const loaded = current.messagesByStream[key] ?? [];
           const merged = mergeMessagePage(cached, loaded, current);
           store.setState(({ messagesByStream }) => ({ messagesByStream: { ...messagesByStream, [key]: merged } }));
-          void cacheMessages(key, merged);
+          void cacheMessages(key, contiguousMessagesForCache(merged, current.loadedRangesByStream[key]));
         });
         if (message.clientId) void removeOutbox(message.clientId).catch(() => undefined);
         break;

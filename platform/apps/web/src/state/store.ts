@@ -2,7 +2,7 @@ import { useContext, createContext } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import type { AttachmentLifecycleUpdate, BootstrapPayload, Id, Message } from "@snezhok/contracts";
-import { cachedBootstrap, initialSelection, type StreamSelection } from "./appContextDomain.js";
+import { cachedBootstrap, initialSelection, type SequenceRange, type StreamSelection } from "./appContextDomain.js";
 
 export type FriendsTab = "all" | "online" | "requests";
 
@@ -26,6 +26,8 @@ export function createAppStore() {
     deletedByStream: {} as Record<string, Record<Id, number>>,
     attachmentUpdates: {} as Record<Id, AttachmentLifecycleUpdate>,
     historyFailed: {} as Record<string, boolean>,
+    loadedRangesByStream: {} as Record<string, SequenceRange[]>,
+    historyGapsByStream: {} as Record<string, Id[]>,
     loadingByStream: {} as Record<string, boolean>,
     replyingTo: null as Message | null,
     editing: null as Message | null,

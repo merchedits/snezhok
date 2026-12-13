@@ -6,7 +6,7 @@ import { desktop } from "../lib/desktopBridge.js";
 import { stickerFile, type Sticker } from "../lib/stickers.js";
 import { api, type DeleteScope } from "../lib/api.js";
 import { cacheMessages, enqueueOutbox, loadCachedMessages, loadOutbox, removeOutbox, updateOutbox, type OutboxEntry } from "../lib/offlineStore.js";
-import { cacheBootstrap, isPermanentOutboxFailure, mergeMessage, mergeMessages, outboxDelay, selectionKey, toPreview, userMessage, type StreamSelection } from "./appContextDomain.js";
+import { applyContextJumpRanges, applyHistoryPageRanges, cacheBootstrap, contiguousMessagesForCache, isPermanentOutboxFailure, mergeMessage, mergeMessages, outboxDelay, resolveHistoryGaps, selectionKey, toPreview, userMessage, type StreamSelection } from "./appContextDomain.js";
 import { mergeMessagePage } from "./realtimeProjection.js";
 import { stateSetter, type AppStore } from "./store.js";
 import type { AppContextValue } from "./AppContext.js";
@@ -28,6 +28,9 @@ export function useMessageOperations(store: AppStore, { sessionGeneration, owner
     setEditing: stateSetter(store, "editing"),
   }), [store]);
   const pageLoads = useRef(new Map<string, Promise<void>>());
+  const cacheStream = useCallback((key: string, rows: Message[], ranges = store.getState().loadedRangesByStream[key]) => {
+    void cacheMessages(key, contiguousMessagesForCache(rows, ranges));
+  }, [store]);
   const loadMessages = useCallback(async (target: StreamSelection, cursor?: string) => {
     const generation = sessionGeneration.current;
     const ownerId = ownerRef.current;
@@ -50,12 +53,15 @@ export function useMessageOperations(store: AppStore, { sessionGeneration, owner
           const existingById = new Map(priorRows?.map((row) => [row.id, row]));
           const newer = existing.filter((row) => row.pending || row.failed || existingById.get(row.id) !== row);
           const unique = mergeMessagePage(page.items, cursor ? mergeMessages([...existing, ...page.items, ...newer]) : newer, state);
-          void cacheMessages(key, unique);
           if (desktop.isDesktop() && ownerId) void desktop.upsertMessages(ownerId, target.id, page.items);
+          const history = applyHistoryPageRanges(existing, unique, state.loadedRangesByStream[key], page.items, cursor, page.nextCursor);
+          cacheStream(key, unique, history.ranges);
           return {
             messagesByStream: { ...state.messagesByStream, [key]: unique },
             cursors: { ...state.cursors, [key]: page.nextCursor },
             historyFailed: { ...state.historyFailed, [key]: false },
+            loadedRangesByStream: { ...state.loadedRangesByStream, [key]: history.ranges },
+            historyGapsByStream: { ...state.historyGapsByStream, [key]: history.gaps },
           };
         });
       } catch (error) {
@@ -112,10 +118,16 @@ export function useMessageOperations(store: AppStore, { sessionGeneration, owner
       if (ctx.items.some((item) => item.id === id)) {
         let foundIndex = -1;
         store.setState((state) => {
-          const merged = mergeMessagePage(ctx.items, state.messagesByStream[key] ?? [], state);
+          const existing = state.messagesByStream[key] ?? [];
+          const merged = mergeMessagePage(ctx.items, existing, state);
           foundIndex = merged.findIndex((item) => item.id === id);
-          void cacheMessages(key, merged);
-          return { messagesByStream: { ...state.messagesByStream, [key]: merged } };
+          const history = applyContextJumpRanges(existing, merged, state.loadedRangesByStream[key], ctx.items);
+          cacheStream(key, merged, history.ranges);
+          return {
+            messagesByStream: { ...state.messagesByStream, [key]: merged },
+            loadedRangesByStream: { ...state.loadedRangesByStream, [key]: history.ranges },
+            historyGapsByStream: { ...state.historyGapsByStream, [key]: history.gaps },
+          };
         });
         if (foundIndex >= 0) return foundIndex;
       }
@@ -135,11 +147,13 @@ export function useMessageOperations(store: AppStore, { sessionGeneration, owner
       pagesWalked += 1;
       await loadMessages(selection, cursor);
     }
-    return -1;
+    if (!active() || store.getState().selection !== selection) return -1;
+    return store.getState().messagesByStream[key]?.findIndex((message) => message.id === id) ?? -1;
   }, [loadMessages, store]);
 
-  const sendMessage = useCallback(async ({ text, kind, attachments }: { text: string; kind: MessageKind; attachments: Attachment[] }, queued?: () => void) => {
-    const { selection, bootstrap, replyingTo } = store.getState();
+  const sendMessage = useCallback(async ({ text, kind, attachments, replyTo }: { text: string; kind: MessageKind; attachments: Attachment[]; replyTo?: Message | null }, queued?: () => void) => {
+    const { selection, bootstrap, replyingTo: activeReply } = store.getState();
+    const replyingTo = replyTo !== undefined ? replyTo : activeReply;
     if (!selection || !bootstrap?.me) return;
     if (navigator.onLine && !store.getState().verified) throw new Error("Session not yet verified");
     const generation = sessionGeneration.current;
@@ -184,7 +198,7 @@ export function useMessageOperations(store: AppStore, { sessionGeneration, owner
     }
     setMessagesByStream((current) => {
       const next = mergeMessage(current[key] || [], optimistic);
-      void cacheMessages(key, next);
+      cacheStream(key, next);
       return { ...current, [key]: next };
     });
     setReplyingTo((current) => current === replyingTo ? null : current);
@@ -206,7 +220,7 @@ export function useMessageOperations(store: AppStore, { sessionGeneration, owner
       }
       setMessagesByStream((current) => {
         const next = (current[key] || []).map((message) => message.id === clientId ? { ...message, pending: false, failed: true } : message);
-        void cacheMessages(key, next);
+        cacheStream(key, next);
         return { ...current, [key]: next };
       });
       if (navigator.onLine) announce(userMessage(error));
@@ -218,7 +232,7 @@ export function useMessageOperations(store: AppStore, { sessionGeneration, owner
     }
     setMessagesByStream((current) => {
       const next = mergeMessage(current[key] || [], result.message);
-      void cacheMessages(key, next);
+      cacheStream(key, next);
       return { ...current, [key]: next };
     });
     await removeOutbox(clientId).catch((error) => announce("Message sent, but offline queue cleanup failed: {error}", { error: userMessage(error) }));
@@ -234,7 +248,7 @@ export function useMessageOperations(store: AppStore, { sessionGeneration, owner
       setMessagesByStream((current) => {
         if (store.getState().hiddenMessages[message.id]) return current;
         const next = mergeMessage(current[key] ?? [], result.message);
-        void cacheMessages(key, next);
+        cacheStream(key, next);
         return { ...current, [key]: next };
       });
       setEditing((current) => current?.id === message.id ? null : current);
@@ -282,7 +296,7 @@ export function useMessageOperations(store: AppStore, { sessionGeneration, owner
         }
         setMessagesByStream((current) => {
           const next = mergeMessage(current[key] || [], result.message);
-          void cacheMessages(key, next);
+          cacheStream(key, next);
           return { ...current, [key]: next };
         });
         await removeOutbox(clientId).catch((error) => announce("Message sent, but offline queue cleanup failed: {error}", { error: userMessage(error) }));
@@ -293,7 +307,7 @@ export function useMessageOperations(store: AppStore, { sessionGeneration, owner
         }
         setMessagesByStream((current) => {
           const next = (current[key] || []).map((item) => item.id === message.id || item.clientId === clientId ? { ...item, pending: false, failed: true } : item);
-          void cacheMessages(key, next);
+          cacheStream(key, next);
           return { ...current, [key]: next };
         });
         announce(userMessage(error));
@@ -333,7 +347,7 @@ export function useMessageOperations(store: AppStore, { sessionGeneration, owner
         if (!sessionIsActive(generation, ownerId)) return;
         setMessagesByStream((current) => {
           const next = mergeMessage(current[key] || [], result.message);
-          void cacheMessages(key, next);
+          cacheStream(key, next);
           return { ...current, [key]: next };
         });
         await removeOutbox(entry.clientId).catch((error) => announce("Message sent, but offline queue cleanup failed: {error}", { error: userMessage(error) }));
@@ -430,7 +444,8 @@ export function useMessageOperations(store: AppStore, { sessionGeneration, owner
         const hidden = "hidden" in result;
         const deletedAt = "message" in result ? result.message.deletedAt : null;
         const next = "message" in result && rows.some((row) => row.id === message.id) ? mergeMessage(rows, result.message) : rows.filter((row) => row.id !== message.id);
-        void cacheMessages(key, next);
+        const ranges = state.loadedRangesByStream[key];
+        cacheStream(key, next, ranges);
         let bootstrap = state.bootstrap;
         if (bootstrap && message.streamKind === "conversation") {
           const lastMessage = next.findLast((row) => !row.deletedAt && !row.failed && !row.pending);
@@ -439,6 +454,7 @@ export function useMessageOperations(store: AppStore, { sessionGeneration, owner
         }
         return {
           messagesByStream: { ...state.messagesByStream, [key]: next },
+          historyGapsByStream: ranges ? { ...state.historyGapsByStream, [key]: resolveHistoryGaps(next, ranges) } : state.historyGapsByStream,
           hiddenMessages: hidden ? { ...state.hiddenMessages, [message.id]: true } : state.hiddenMessages,
           deletedByStream: deletedAt ? { ...state.deletedByStream, [key]: { ...state.deletedByStream[key], [message.id]: deletedAt } } : state.deletedByStream,
           pinsRevision: { ...state.pinsRevision, [message.streamId]: (state.pinsRevision[message.streamId] ?? 0) + 1 },

@@ -98,8 +98,8 @@ export function ChatView({ searchJump = null }: { searchJump?: { id: string; str
               <div className="header-actions">
                 {conversation && !conversation.saved && (
                   <>
-                    <IconButton label={t("Start voice call")} disabled={!app.verified || !app.online} onClick={() => startCall(false)}><Phone /></IconButton>
-                    <IconButton label={t("Start video call")} className="header-action-desktop" disabled={!app.verified || !app.online} onClick={() => startCall(true)}><Video /></IconButton>
+                    <IconButton label={call.roomId === selection.id ? t("Return to call") : t("Start voice call")} active={call.roomId === selection.id} disabled={!app.verified || !app.online} onClick={() => startCall(false)}><Phone /></IconButton>
+                    <IconButton label={call.roomId === selection.id ? t("Return to call") : t("Start video call")} className="header-action-desktop" disabled={!app.verified || !app.online} onClick={() => startCall(true)}><Video /></IconButton>
                   </>
                 )}
                 <IconButton label={t("Search in chat")} className="header-action-desktop" onClick={() => setLocalSearchOpen(true)}><Search /></IconButton>
@@ -110,7 +110,7 @@ export function ChatView({ searchJump = null }: { searchJump?: { id: string; str
                       {conversation && <ConversationPreferences conversation={conversation} onChoose={closeMore} />}
                       {conversation && !conversation.saved && (
                         <button type="button" className="header-menu-mobile" disabled={!app.verified || !app.online} onClick={() => { setMoreOpen(false); startCall(true); }}>
-                          <Video aria-hidden="true" /><span>{t("Start video call")}</span>
+                          <Video aria-hidden="true" /><span>{call.roomId === selection.id ? t("Return to call") : t("Start video call")}</span>
                         </button>
                       )}
                       <button type="button" className={app.pinsOpen ? "is-active" : ""} onClick={() => { setMoreOpen(false); app.setInfoOpen(false); app.setPinsOpen(!app.pinsOpen); }}>

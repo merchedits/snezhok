@@ -33,7 +33,7 @@ fun FriendsScreen(graph: AppGraph, account: String, flow: Flow<List<FriendEntry>
     var selected by remember { mutableStateOf<String?>(null) }
     var pendingCall by remember { mutableStateOf<CallRequest?>(null) }
     var callTitle by remember { mutableStateOf("") }
-    val startCall = rememberCallPermission(graph.calls) { video ->
+    val startCall = rememberCallPermission(graph.calls, targetStreamId = { pendingCall?.streamId }) { video ->
         pendingCall?.let { graph.calls.start(it, callTitle, video) }
         pendingCall = null
     }
@@ -60,6 +60,7 @@ fun FriendsScreen(graph: AppGraph, account: String, flow: Flow<List<FriendEntry>
             val chat = graph.chats.create(account, listOf(entry.user.id))
             selected = null
             if (call) {
+                if (graph.calls.returnToCallIfActive(chat.id)) return@run
                 pendingCall = CallRequest(chat.id)
                 callTitle = chat.title
                 startCall(false)

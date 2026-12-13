@@ -55,7 +55,7 @@ fun ChatInfoScreen(
     val actions = rememberActions()
     val peer = chat?.takeIf { it.kind == "direct" }?.participants?.firstOrNull { it.id != self }
     val name = chat?.displayTitle() ?: title
-    val start = rememberCallPermission(graph.calls) { graph.calls.start(CallRequest(stream), name, it) }
+    val start = rememberCallPermission(graph.calls, targetStreamId = { stream }) { graph.calls.start(CallRequest(stream), name, it) }
     val online = sync == SyncStatus.Online
     Column(Modifier.fillMaxSize().navigationBarsPadding()) {
         PageBar(tr("Chat info", "О чате"), back)

@@ -153,3 +153,79 @@ export function isPermanentOutboxFailure(error: unknown): boolean {
 }
 
 export function outboxDelay(attempts: number): number { return Math.min(60_000, 1_000 * (2 ** Math.min(6, Math.max(0, attempts - 1)))); }
+
+export interface SequenceRange { min: number; max: number }
+
+export function mergeSequenceRanges(ranges: readonly SequenceRange[]): SequenceRange[] {
+  if (ranges.length <= 1) return ranges.map((range) => ({ ...range }));
+  const sorted = [...ranges].sort((a, b) => a.min - b.min);
+  const merged: SequenceRange[] = [{ ...sorted[0]! }];
+  for (let index = 1; index < sorted.length; index += 1) {
+    const next = sorted[index]!;
+    const last = merged[merged.length - 1]!;
+    if (next.min <= last.max + 1) last.max = Math.max(last.max, next.max);
+    else merged.push({ ...next });
+  }
+  return merged;
+}
+
+export function seedRangesFromMessages(existing: readonly Message[], current?: readonly SequenceRange[]): SequenceRange[] {
+  if (current?.length) return current.map((range) => ({ ...range }));
+  const firstCommitted = existing.find((item) => !item.pending && !item.failed);
+  return firstCommitted ? [{ min: firstCommitted.sequence, max: Number.POSITIVE_INFINITY }] : [];
+}
+
+/** Return the first committed message ID after every unbridged history gap. */
+export function resolveHistoryGaps(messages: readonly Message[], ranges: readonly SequenceRange[]): Id[] {
+  if (ranges.length <= 1) return [];
+  const gaps: Id[] = [];
+  for (let index = 1; index < ranges.length; index += 1) {
+    const prevMax = ranges[index - 1]!.max;
+    const nextMin = ranges[index]!.min;
+    const hasBefore = messages.some((item) => !item.pending && !item.failed && item.sequence <= prevMax);
+    const boundary = hasBefore ? messages.find((item) => !item.pending && !item.failed && item.sequence >= nextMin) : undefined;
+    if (boundary && !gaps.includes(boundary.id)) gaps.push(boundary.id);
+  }
+  return gaps;
+}
+
+export function applyHistoryPageRanges(
+  existing: readonly Message[],
+  merged: readonly Message[],
+  currentRanges: readonly SequenceRange[] | undefined,
+  pageItems: readonly Message[],
+  cursor?: string,
+  nextCursor?: string | null,
+): { ranges: SequenceRange[]; gaps: Id[] } {
+  const firstPageSeq = pageItems.reduce((min, item) => Math.min(min, item.sequence), Number.POSITIVE_INFINITY);
+  if (!cursor) {
+    const ranges = [{ min: Number.isFinite(firstPageSeq) ? firstPageSeq : 0, max: Number.POSITIVE_INFINITY }];
+    return { ranges, gaps: [] };
+  }
+  const cursorSeq = Number(cursor);
+  const ranges = mergeSequenceRanges([
+    ...seedRangesFromMessages(existing, currentRanges),
+    ...(Number.isFinite(cursorSeq) ? [{ min: nextCursor && Number.isFinite(firstPageSeq) ? firstPageSeq : 0, max: cursorSeq }] : []),
+  ]);
+  return { ranges, gaps: resolveHistoryGaps(merged, ranges) };
+}
+
+export function applyContextJumpRanges(
+  existing: readonly Message[],
+  merged: readonly Message[],
+  currentRanges: readonly SequenceRange[] | undefined,
+  contextItems: readonly Message[],
+): { ranges: SequenceRange[]; gaps: Id[] } {
+  const base = seedRangesFromMessages(existing, currentRanges);
+  const minSeq = contextItems.reduce((min, item) => Math.min(min, item.sequence), Number.POSITIVE_INFINITY);
+  const maxSeq = contextItems.reduce((max, item) => Math.max(max, item.sequence), -1);
+  const ranges = Number.isFinite(minSeq) && maxSeq >= 0 ? mergeSequenceRanges([...base, { min: minSeq, max: maxSeq }]) : base;
+  return { ranges, gaps: resolveHistoryGaps(merged, ranges) };
+}
+
+/** Persist only the contiguous latest tail when non-contiguous jump chunks are loaded. */
+export function contiguousMessagesForCache(messages: readonly Message[], ranges?: readonly SequenceRange[]): Message[] {
+  if (!ranges || ranges.length <= 1) return [...messages];
+  const tailMin = ranges[ranges.length - 1]!.min;
+  return messages.filter((item) => item.pending || item.failed || item.sequence >= tailMin);
+}

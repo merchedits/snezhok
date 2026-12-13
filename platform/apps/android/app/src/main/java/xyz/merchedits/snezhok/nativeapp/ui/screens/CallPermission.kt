@@ -4,18 +4,22 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.*
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import xyz.merchedits.snezhok.nativeapp.ui.i18n.tr
+import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import xyz.merchedits.snezhok.nativeapp.calls.CallController
 import xyz.merchedits.snezhok.nativeapp.calls.CallError
+import xyz.merchedits.snezhok.nativeapp.ui.i18n.tr
 
 @Composable
-fun rememberCallPermission(controller: CallController, action: (Boolean) -> Unit): (Boolean) -> Unit {
+fun rememberCallPermission(
+    controller: CallController,
+    targetStreamId: () -> String? = { null },
+    action: (Boolean) -> Unit,
+): (Boolean) -> Unit {
     val context = LocalContext.current
     var requestedVideo by remember { mutableStateOf(false) }
     var showActive by remember { mutableStateOf(false) }
@@ -35,14 +39,19 @@ fun rememberCallPermission(controller: CallController, action: (Boolean) -> Unit
         )
     }
     val callback by rememberUpdatedState(action)
+    val streamLookup by rememberUpdatedState(targetStreamId)
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
         when {
             grants[Manifest.permission.RECORD_AUDIO] == false -> controller.error(CallError.Microphone)
-            grants[Manifest.permission.CAMERA] == false -> controller.error(CallError.Camera)
+            requestedVideo && grants[Manifest.permission.CAMERA] == false -> controller.error(CallError.Camera)
             else -> callback(requestedVideo)
         }
     }
     return request@{ video ->
+        val streamId = streamLookup()
+        if (streamId != null && controller.returnToCallIfActive(streamId)) {
+            return@request
+        }
         if (controller.state.value.active != null) {
             showActive = true
             return@request
@@ -53,11 +62,7 @@ fun rememberCallPermission(controller: CallController, action: (Boolean) -> Unit
                 add(Manifest.permission.RECORD_AUDIO)
             if (video && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
                 add(Manifest.permission.CAMERA)
-            if (android.os.Build.VERSION.SDK_INT >= 31 &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED)
-                add(Manifest.permission.BLUETOOTH_CONNECT)
         }
         if (missing.isEmpty()) callback(video) else launcher.launch(missing.toTypedArray())
     }
 }
-
